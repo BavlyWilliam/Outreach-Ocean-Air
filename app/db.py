@@ -58,10 +58,23 @@ def migrate(conn: sqlite3.Connection) -> list[str]:
         if f.name in done:
             continue
         sql = f.read_text(encoding="utf-8")
-        # executescript commits implicitly, so wrap the file in its own transaction.
-        conn.executescript(
-            "BEGIN;\n" + sql + "\nINSERT INTO schema_migrations VALUES "
-            f"('{f.name}', '{utcnow()}');\nCOMMIT;"
-        )
+        # Table rebuilds (SQLite's documented procedure) need foreign keys off, which
+        # can only be switched outside a transaction. Integrity is checked before
+        # enforcement is switched back on; any violation undoes nothing silently.
+        fk_off = sql.lstrip().startswith("-- requires: foreign_keys_off")
+        if fk_off:
+            conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            # executescript commits implicitly, so wrap the file in its own transaction.
+            conn.executescript(
+                "BEGIN;\n" + sql + "\nINSERT INTO schema_migrations VALUES "
+                f"('{f.name}', '{utcnow()}');\nCOMMIT;"
+            )
+        finally:
+            if fk_off:
+                problems = conn.execute("PRAGMA foreign_key_check").fetchall()
+                conn.execute("PRAGMA foreign_keys = ON")
+                if problems:
+                    raise RuntimeError(f"Migration {f.name} left broken references: {problems[:5]}")
         applied.append(f.name)
     return applied

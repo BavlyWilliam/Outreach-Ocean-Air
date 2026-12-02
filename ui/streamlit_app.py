@@ -16,6 +16,7 @@ from app import audit, auth
 from app.config import ConfigError, get_settings
 from app.db import connect, migrate
 from app.rbac import Perm
+from ui import admin_page, catalogue_page, commercial_page, leads_page, outreach_page
 
 st.set_page_config(page_title="Ocean Air B2B", page_icon="🌍", layout="wide")
 
@@ -163,37 +164,35 @@ def audit_page() -> None:
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), hide_index=True)
 
 
+PAGES = [
+    # (label, permission needed, renderer)
+    ("Dashboard", None, lambda u: admin_page.dashboard(conn, settings, u)),
+    ("Lead discovery", Perm.DISCOVERY_RUN, lambda u: leads_page.discovery_page(conn, settings, u)),
+    ("Companies", Perm.LEADS_VIEW, lambda u: leads_page.companies_page(conn, settings, u)),
+    ("Outreach", Perm.LEADS_VIEW, lambda u: outreach_page.render(conn, settings, u)),
+    ("Deals and quotations", Perm.QUOTES_CREATE, lambda u: commercial_page.render(conn, settings, u)),
+    ("Catalogue", Perm.CATALOGUE_VIEW, lambda u: catalogue_page.render(conn, settings, u)),
+    ("Creative assets", Perm.CATALOGUE_VIEW, lambda u: admin_page.assets_page(conn, settings, u)),
+    ("Sales analytics", Perm.REPORTS_VIEW, lambda u: admin_page.reports_page(conn, settings, u)),
+    ("Settings", Perm.LEADS_VIEW, lambda u: admin_page.settings_page(conn, settings, u)),
+    ("Users and access", Perm.USERS_MANAGE, lambda u: users_and_access(u)),
+    ("Audit log", Perm.AUDIT_VIEW, lambda u: audit_page()),
+]
+
+
 def main() -> None:
     user = _user()
     if not user:
         login_page()
         return
     st.sidebar.write(f"**{user.full_name}**  \n{user.email}  \nRole: {user.role_code}")
-    st.sidebar.caption(f"Environment: {settings.app_env}")
-    pages = ["Dashboard"]
-    if user.can(Perm.USERS_MANAGE):
-        pages.append("Users and access")
-    if user.can(Perm.AUDIT_VIEW):
-        pages.append("Audit log")
-    page = st.sidebar.radio("Go to", pages)
+    st.sidebar.caption(f"Environment: {settings.app_env} · sending: {settings.outbound_mode}")
+    allowed = [(label, render) for label, perm, render in PAGES if perm is None or user.can(perm)]
+    label = st.sidebar.radio("Go to", [p[0] for p in allowed])
     if st.sidebar.button("Log out"):
         auth.logout(conn, settings, st.session_state.pop("sid"))
         st.rerun()
-
-    if page == "Dashboard":
-        st.title("Dashboard")
-        st.info("Phase 1: foundations are in place. Lead discovery, research and drafting "
-                "arrive in the next phases.")
-        counts = {r["code"]: r["n"] for r in conn.execute(
-            "SELECT m.code, COUNT(c.id) AS n FROM markets m LEFT JOIN companies c"
-            " ON c.market_code = m.code GROUP BY m.code")}
-        cols = st.columns(len(counts) or 1)
-        for col, (k, v) in zip(cols, counts.items()):
-            col.metric(f"Companies · {k}", v)
-    elif page == "Users and access":
-        users_and_access(user)
-    elif page == "Audit log":
-        audit_page()
+    dict(allowed)[label](user)
 
 
 main()

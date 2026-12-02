@@ -1,19 +1,39 @@
-"""Command-line administration for the System Owner.
+"""Command-line administration and automation.
 
 Usage (from the project folder, with the virtual environment active):
+  Access
     python -m app.cli new-secret                      random value for TOKEN_PEPPER
     python -m app.cli init-db                         create or upgrade the database
     python -m app.cli create-owner                    you, once
     python -m app.cli create-user                     new user + one-time invitation code
     python -m app.cli new-code --email X              new code (activation or password reset)
-    python -m app.cli list-codes
-    python -m app.cli revoke-code ID                  cancel an unused code
-    python -m app.cli deactivate --email X            remove a user's access immediately
+    python -m app.cli list-codes | revoke-code ID | deactivate --email X
     python -m app.cli reset-owner-password            if you forget your own password
+    python -m app.cli set-language-owner --language es --email amira@...
     python -m app.cli audit
-Everything except new-secret, init-db, create-owner and reset-owner-password
-asks for the owner's email and password.
-Passwords are hidden while you type: nothing appears on screen. Type, then Enter.
+  Catalogue and assets
+    python -m app.cli import-file catalogue_data/morocco_collection_2026_27.json
+    python -m app.cli import-website [--limit 5] [--refresh]   new pages only, unless --refresh
+    python -m app.cli import-restaurant --url URL --menu-url URL --destination dubai
+    python -m app.cli register-assets                 the 10 email banners (as drafts)
+  Leads
+    python -m app.cli discover --type tour_operator --location Madrid --country ES --language es   (OpenStreetMap, free)
+    python -m app.cli discover --source gemini --type tour_operator --location Madrid --language es
+    python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT
+    python -m app.cli import-leads exhibitors.csv --label "FITUR 2027"
+    python -m app.cli research --pending 10           research, score and match new leads
+  Outreach (nothing is sent without approval in the app)
+    python -m app.cli draft --company ID [--contact ID] [--channel email] [--no-ai]
+    python -m app.cli gmail-connect                   connect YOUR Gmail (browser consent)
+    python -m app.cli send --message ID               send one approved email
+    python -m app.cli sync-inbox                      record replies, opt-outs, bounces
+    python -m app.cli followups                       draft due follow-ups
+  Operations
+    python -m app.cli report [--by market|language|country|assigned_user|lead_source]
+    python -m app.cli backup
+    python -m app.cli purge-places                    clear Places data older than 30 days
+Commands that act ask for your email and password. Passwords are hidden while
+you type: nothing appears on screen. Type, then Enter.
 """
 from __future__ import annotations
 
@@ -24,6 +44,10 @@ import sys
 from . import audit, auth, security
 from .config import ConfigError, get_settings
 from .db import connect, migrate
+from .discovery import DiscoveryError
+from .llm import LLMError
+from .mail import MailError
+from .web import FetchError
 
 
 def _conn():
@@ -37,6 +61,22 @@ def _owner(s, c):
     email = input("Owner email: ")
     pw = getpass.getpass("Owner password (hidden while typing): ")
     return auth.verify_owner_password(c, s, email, pw)
+
+
+def _user(s, c):
+    """Any user: email + password, as in the app."""
+    email = input("Your email: ")
+    sid = auth.login(c, s, email=email, password=getpass.getpass("Password (hidden while typing): "))
+    return auth.current_user(c, s, sid)
+
+
+def _model(s, required: bool = True, tier: str = "main"):
+    from . import llm
+    if not s.gemini_api_key:
+        if required:
+            raise LLMError("GEMINI_API_KEY is not set in .env")
+        return None
+    return llm.gemini_transport(s, tier=tier)
 
 
 def _new_password() -> str:
@@ -71,21 +111,53 @@ def _user_id(c, email: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("new-secret")
-    sub.add_parser("init-db")
-    sub.add_parser("create-owner")
-    sub.add_parser("create-user")
+    for name in ("new-secret", "init-db", "create-owner", "create-user", "list-codes",
+                 "reset-owner-password", "register-assets", "gmail-connect", "sync-inbox", "followups",
+                 "backup", "purge-places"):
+        sub.add_parser(name)
     nc = sub.add_parser("new-code")
     nc.add_argument("--email", required=True)
     nc.add_argument("--days", type=int, default=None)
-    sub.add_parser("list-codes")
-    rv = sub.add_parser("revoke-code")
-    rv.add_argument("code_id", type=int)
-    de = sub.add_parser("deactivate")
-    de.add_argument("--email", required=True)
-    sub.add_parser("reset-owner-password")
+    sub.add_parser("revoke-code").add_argument("code_id", type=int)
+    sub.add_parser("deactivate").add_argument("--email", required=True)
     au = sub.add_parser("audit")
     au.add_argument("--limit", type=int, default=50)
+    slo = sub.add_parser("set-language-owner")
+    slo.add_argument("--language", required=True)
+    slo.add_argument("--email", default=None, help="omit for the shared pool")
+    sub.add_parser("import-file").add_argument("path")
+    imw = sub.add_parser("import-website")
+    imw.add_argument("--limit", type=int, default=None)
+    imw.add_argument("--refresh", action="store_true",
+                     help="re-read pages already imported too (uses more AI quota)")
+    imr = sub.add_parser("import-restaurant")
+    imr.add_argument("--url", required=True)
+    imr.add_argument("--menu-url", default=None)
+    imr.add_argument("--destination", default="dubai")
+    d = sub.add_parser("discover")
+    d.add_argument("--source", choices=["osm", "gemini", "places"], default="osm",
+                   help="osm = OpenStreetMap (free); gemini and places need billing")
+    d.add_argument("--country", default=None, help="ISO country code to avoid same-named cities, e.g. ES")
+    d.add_argument("--type", required=True, help="tour_operator, travel_agency, dmc, ...")
+    d.add_argument("--location", required=True)
+    d.add_argument("--language", required=True, choices=["es", "it", "en", "ar"])
+    d.add_argument("--region", default=None, help="ISO country code for Places, e.g. ES, IT, AE")
+    d.add_argument("--market", default=None, choices=["ES_LATAM", "IT", "UAE"])
+    d.add_argument("--limit", type=int, default=10)
+    il = sub.add_parser("import-leads")
+    il.add_argument("path")
+    il.add_argument("--label", default="csv")
+    r = sub.add_parser("research")
+    r.add_argument("--company", type=int, default=None)
+    r.add_argument("--pending", type=int, default=None, help="research the N newest unresearched leads")
+    dr = sub.add_parser("draft")
+    dr.add_argument("--company", type=int, required=True)
+    dr.add_argument("--contact", type=int, default=None)
+    dr.add_argument("--channel", default="email", choices=["email", "whatsapp", "linkedin"])
+    dr.add_argument("--no-ai", action="store_true")
+    sub.add_parser("send").add_argument("--message", type=int, required=True)
+    rp = sub.add_parser("report")
+    rp.add_argument("--by", default="market")
     a = p.parse_args(argv)
 
     if a.cmd == "new-secret":
@@ -98,49 +170,166 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        if a.cmd == "init-db":
-            print(f"Database ready: {s.database_path} (environment: {s.app_env})")
-        elif a.cmd == "create-owner":
-            u = auth.create_owner(c, s, email=input("Your email: "),
-                                  full_name=input("Your full name: "), password=_new_password())
-            print(f"Owner created: {u.email}. Log in to the app with this email and password.")
-        elif a.cmd == "create-user":
-            owner = _owner(s, c)
-            roles = [r["code"] for r in c.execute("SELECT code FROM roles WHERE code!='owner'")]
-            email = input("New user's email: ")
-            name = input("Full name: ")
-            role = input(f"Role {roles}: ").strip()
-            _, t = auth.create_user(c, s, owner, email=email, full_name=name, role_code=role)
-            _show_code(email, t)
-        elif a.cmd == "new-code":
-            owner = _owner(s, c)
-            _show_code(a.email, auth.issue_token(c, s, owner, user_id=_user_id(c, a.email),
-                                                 ttl_days=a.days))
-        elif a.cmd == "list-codes":
-            owner = _owner(s, c)
-            for t in auth.list_tokens(c, owner):
-                state = ("used" if t["used_at"] else "revoked" if t["revoked_at"] else "unused")
-                print(f"{t['id']:>4}  {t['email']:<32} {t['purpose']:<15} {t['token_prefix']}…"
-                      f"  {state:<8} expires {t['expires_at']}")
-        elif a.cmd == "revoke-code":
-            auth.revoke_token(c, s, _owner(s, c), a.code_id)
-            print(f"Code {a.code_id} cancelled.")
-        elif a.cmd == "deactivate":
-            owner = _owner(s, c)
-            auth.set_active(c, s, owner, _user_id(c, a.email), False)
-            print(f"{a.email} deactivated. Their sessions have ended.")
-        elif a.cmd == "reset-owner-password":
-            auth.owner_reset_password(c, s, email=input("Owner email: "),
-                                      new_password=_new_password())
-            print("Owner password changed.")
-        elif a.cmd == "audit":
-            owner = _owner(s, c)
-            for r in audit.recent(c, a.limit):
-                print(f"{r['occurred_at']}  {r['actor_email'] or '-':<30} {r['action']:<26}"
-                      f" {r['entity_type'] or ''}:{r['entity_id'] or ''}  {r['details_json']}")
-    except (auth.AuthError, PermissionError, ValueError) as e:
+        return _run(a, s, c)
+    except (auth.AuthError, PermissionError, ValueError, LLMError, FetchError, MailError,
+            DiscoveryError, FileNotFoundError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
+
+
+def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
+    if a.cmd == "init-db":
+        print(f"Database ready: {s.database_path} (environment: {s.app_env})")
+    elif a.cmd == "create-owner":
+        u = auth.create_owner(c, s, email=input("Your email: "), full_name=input("Your full name: "),
+                              password=_new_password())
+        print(f"Owner created: {u.email}. Log in to the app with this email and password.")
+    elif a.cmd == "create-user":
+        owner = _owner(s, c)
+        roles = [r["code"] for r in c.execute("SELECT code FROM roles WHERE code!='owner'")]
+        email = input("New user's email: ")
+        _, t = auth.create_user(c, s, owner, email=email, full_name=input("Full name: "),
+                                role_code=input(f"Role {roles}: ").strip())
+        _show_code(email, t)
+    elif a.cmd == "new-code":
+        owner = _owner(s, c)
+        _show_code(a.email, auth.issue_token(c, s, owner, user_id=_user_id(c, a.email), ttl_days=a.days))
+    elif a.cmd == "list-codes":
+        for t in auth.list_tokens(c, _owner(s, c)):
+            state = "used" if t["used_at"] else "revoked" if t["revoked_at"] else "unused"
+            print(f"{t['id']:>4}  {t['email']:<32} {t['purpose']:<15} {t['token_prefix']}…  {state:<8}"
+                  f" expires {t['expires_at']}")
+    elif a.cmd == "revoke-code":
+        auth.revoke_token(c, s, _owner(s, c), a.code_id)
+        print(f"Code {a.code_id} cancelled.")
+    elif a.cmd == "deactivate":
+        owner = _owner(s, c)
+        auth.set_active(c, s, owner, _user_id(c, a.email), False)
+        print(f"{a.email} deactivated. Their sessions have ended.")
+    elif a.cmd == "reset-owner-password":
+        auth.owner_reset_password(c, s, email=input("Owner email: "), new_password=_new_password())
+        print("Owner password changed.")
+    elif a.cmd == "audit":
+        _owner(s, c)
+        for r in audit.recent(c, a.limit):
+            print(f"{r['occurred_at']}  {r['actor_email'] or '-':<30} {r['action']:<26}"
+                  f" {r['entity_type'] or ''}:{r['entity_id'] or ''}  {r['details_json']}")
+    elif a.cmd == "set-language-owner":
+        from . import leads
+        owner = _owner(s, c)
+        leads.set_language_owner(c, s, owner, a.language, _user_id(c, a.email) if a.email else None)
+        print(f"{a.language} leads now go to {a.email or 'the shared pool'} by default.")
+    elif a.cmd == "import-file":
+        from .importers.catalogue_file import import_file
+        print("Imported as drafts:", import_file(c, s, _owner(s, c), a.path),
+              "\nReview them on the Catalogue page.")
+    elif a.cmd == "import-website":
+        from . import llm
+        from .importers.website import import_site
+        from .web import PoliteFetcher
+        report = import_site(c, s, _owner(s, c), PoliteFetcher(), llm.gemini_transport(s, tier="light"),
+                             limit=a.limit, skip_existing=not a.refresh)
+        print("\nDone:", report, "\nReview the drafts on the Catalogue page.")
+    elif a.cmd == "import-restaurant":
+        from . import llm
+        from .importers.restaurant import import_restaurant
+        from .web import PoliteFetcher
+        rid = import_restaurant(c, s, _owner(s, c), PoliteFetcher(), llm.gemini_transport(s, tier="light"), url=a.url,
+                                menu_url=a.menu_url, destination_slug=a.destination)
+        print(f"Restaurant imported as a draft (id {rid}). Review it on the Catalogue page.")
+    elif a.cmd == "register-assets":
+        from . import assets
+        print("Creative assets:", assets.register_from_manifest(c, s, _owner(s, c)),
+              "\nApprove them on the Creative assets page before they can be used.")
+    elif a.cmd == "discover":
+        from . import discovery
+        user = _user(s, c)
+        if a.source == "osm":
+            run = discovery.run_osm_search(c, s, user, discovery.overpass_client(), company_type=a.type,
+                                           location=a.location, language=a.language,
+                                           country_iso2=a.country or a.region, market_code=a.market,
+                                           limit=a.limit)
+        elif a.source == "gemini":
+            run = discovery.run_gemini_search(c, s, user, discovery.gemini_grounded_transport(s),
+                                              company_type=a.type, location=a.location, language=a.language,
+                                              market_code=a.market, limit=a.limit)
+        else:
+            run = discovery.run_places_search(c, s, user, discovery.places_client(s), company_type=a.type,
+                                              location=a.location, language=a.language, region_code=a.region,
+                                              market_code=a.market, limit=a.limit)
+        r = c.execute("SELECT * FROM discovery_runs WHERE id=?", (run,)).fetchone()
+        print(f"Search: {r['query']}\nfound {r['found']}, new {r['created']}, already known {r['duplicates']},"
+              f" skipped {r['skipped']}.\nNext: python -m app.cli research --pending {r['created'] or 10}")
+    elif a.cmd == "import-leads":
+        from . import discovery
+        r = discovery.import_csv(c, s, _user(s, c), a.path, source_label=a.label)
+        print(f"new {r['created']}, already known {r['duplicates']}, skipped {r['skipped']}")
+        for e in r["errors"]:
+            print("  -", e)
+    elif a.cmd == "research":
+        from . import matching, research, scoring
+        from .web import PoliteFetcher
+        user, model, fetch = _user(s, c), _model(s, required=False, tier="light"), PoliteFetcher()
+        if a.company:
+            ids = [a.company]
+        else:
+            ids = [r[0] for r in c.execute("SELECT id FROM companies WHERE research_status IN ('pending',"
+                                           "'failed') AND status NOT IN ('do_not_contact') AND domain IS NOT"
+                                           " NULL ORDER BY id DESC LIMIT ?", (a.pending or 10,))]
+        for cid in ids:
+            name = c.execute("SELECT name FROM companies WHERE id=?", (cid,)).fetchone()[0]
+            try:
+                rep = research.research_company(c, s, user, fetch, model, cid)
+                sc = scoring.score_company(c, s, user, cid)
+                matches = matching.match_company(c, cid)
+                print(f"[{cid}] {name}: {rep['pages']} pages, {rep['emails']} emails, language "
+                      f"{rep['language']}, score {sc['score']} ({'qualified' if sc['qualified'] else 'not fit'}),"
+                      f" {len(matches)} product matches")
+            except (FetchError, ValueError, LLMError) as e:
+                print(f"[{cid}] {name}: {e}")
+    elif a.cmd == "draft":
+        from . import drafting
+        user = _user(s, c)
+        mid = drafting.draft_outreach(c, s, user, None if a.no_ai else _model(s), company_id=a.company,
+                                      contact_id=a.contact, channel=a.channel)
+        print(f"Draft {mid} created. Review, edit and submit it in the app (Outreach).")
+    elif a.cmd == "gmail-connect":
+        from .mail import gmail_connect
+        user = _user(s, c)
+        print(f"Connected {gmail_connect(s, user.id)} for {user.email}. Mode: {s.outbound_mode}"
+              + (f" (all emails go to {s.test_email_address})" if s.outbound_mode == "test" else ""))
+    elif a.cmd == "send":
+        from . import messages
+        from .mail import GmailProvider
+        user = _user(s, c)
+        ext = messages.execute_email(c, s, user, a.message, GmailProvider(s, user.id))
+        print(f"Sent (Gmail id {ext}).")
+    elif a.cmd == "sync-inbox":
+        from . import inbox
+        from .mail import GmailProvider
+        user = _user(s, c)
+        print(inbox.sync_replies(c, s, GmailProvider(s, user.id), _model(s, required=False, tier="light")))
+    elif a.cmd == "followups":
+        from . import inbox
+        print(inbox.run_due_follow_ups(c, s, _user(s, c), _model(s, required=False)))
+    elif a.cmd == "report":
+        from . import reports
+        user = _user(s, c)
+        for r in reports.funnel(c, user, a.by):
+            print(f"{r['grp']:<22} leads {r['leads']:>4} | contacted {r['contacted'] or 0:>3} | replies "
+                  f"{r['reply_rate']:<12} | qualified {r['qualified_rate']:<12} | conversion {r['conversion_rate']}")
+    # Server jobs: whoever can run them already has the database file, so like
+    # init-db they need no login (and can be scheduled). Both are audited.
+    elif a.cmd == "backup":
+        from .backup import backup
+        path = backup(s, c)
+        audit.log(c, "system.backup", actor_user_id=None, environment=s.app_env, details={"file": path.name})
+        print(f"Backup written: {path}")
+    elif a.cmd == "purge-places":
+        from .discovery import purge_expired_places_data
+        n = purge_expired_places_data(c)
+        audit.log(c, "system.purge_places", actor_user_id=None, environment=s.app_env, details={"rows": n})
+        print(f"Cleared {n} expired Places records.")
     return 0
 
 

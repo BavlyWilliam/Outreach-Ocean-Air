@@ -1,0 +1,493 @@
+"""Companies (leads), contacts, social profile links, suppression, assignment
+and the interaction log.
+
+Rules enforced here:
+  * One company per website domain (normalised), so discovery never duplicates.
+  * A suppressed domain or email is never added, drafted to or sent to.
+  * Country and preferred language are separate; detection never overrides a
+    language a person set by hand.
+  * Default owner by language (language_owners): Spanish -> Amira,
+    Italian -> System Owner, English/Arabic -> shared pool, given to the
+    active seller with the fewest open leads. Only leads.reassign moves leads.
+  * Every interaction (email in/out, WhatsApp, LinkedIn, call, meeting, note)
+    is a row in `interactions`.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field, field_validator
+
+from . import audit
+from .auth import CurrentUser
+from .config import Settings
+from .db import transaction, utcnow
+from .rbac import Perm, PermissionDenied
+
+SOCIAL_DOMAINS = {
+    "linkedin.com": "linkedin", "instagram.com": "instagram", "facebook.com": "facebook",
+    "fb.com": "facebook", "tiktok.com": "tiktok", "youtube.com": "youtube", "x.com": "x",
+    "twitter.com": "x",
+}
+GENERIC_LOCALPARTS = {"info", "hello", "hola", "ciao", "contact", "contacto", "contatti", "sales",
+                      "ventas", "vendite", "booking", "bookings", "reservas", "prenotazioni",
+                      "admin", "office", "mail", "enquiries", "inquiries", "groups", "grupos",
+                      "gruppi", "mice", "events", "eventos", "eventi", "b2b", "incoming"}
+OPEN_STATUSES = ("new", "researching", "qualified", "contacted", "replied", "negotiating")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class LeadError(ValueError):
+    pass
+
+
+def normalise_domain(url_or_domain: str | None) -> str | None:
+    """'https://www.Viajes-Sol.es/contacto' -> 'viajes-sol.es'."""
+    if not url_or_domain:
+        return None
+    v = url_or_domain.strip().lower()
+    if "://" not in v:
+        v = "https://" + v
+    host = urlparse(v).hostname or ""
+    host = host.removeprefix("www.").strip(".")
+    return host if "." in host else None
+
+
+def social_platform(url: str) -> str | None:
+    host = normalise_domain(url) or ""
+    for dom, platform in SOCIAL_DOMAINS.items():
+        if host == dom or host.endswith("." + dom):
+            return platform
+    return None
+
+
+def is_suppressed(conn: sqlite3.Connection, *, email: str | None = None,
+                  domain: str | None = None, phone: str | None = None) -> bool:
+    checks = []
+    if email:
+        checks.append(("email", email.strip().lower()))
+        checks.append(("domain", normalise_domain(email.split("@")[-1]) or ""))
+    if domain:
+        checks.append(("domain", normalise_domain(domain) or domain))
+    if phone:
+        checks.append(("phone", re.sub(r"[^\d+]", "", phone)))
+    return any(conn.execute("SELECT 1 FROM suppression WHERE kind=? AND value=?", c).fetchone()
+               for c in checks if c[1])
+
+
+def suppress(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None, *,
+             kind: Literal["email", "domain", "phone"], value: str,
+             reason: Literal["opt_out", "bounce", "complaint", "manual"],
+             in_transaction: bool = False) -> None:
+    """Add to the permanent do-not-contact list. Opt-outs and bounces come from
+    the inbox sync (actor None = system); manual entries need suppression.manage."""
+    if actor is not None and reason == "manual":
+        actor.require(Perm.SUPPRESSION_MANAGE)
+    value = value.strip().lower()
+    if kind == "domain":
+        value = normalise_domain(value) or value
+
+    def _do() -> None:
+        conn.execute("INSERT OR IGNORE INTO suppression (kind, value, reason, created_by, created_at)"
+                     " VALUES (?,?,?,?,?)", (kind, value, reason, actor.id if actor else None, utcnow()))
+        if kind == "email":
+            rows = conn.execute("SELECT DISTINCT company_id FROM contacts WHERE email=?", (value,))
+        elif kind == "domain":
+            rows = conn.execute("SELECT id AS company_id FROM companies WHERE domain=?", (value,))
+        else:
+            rows = []
+        for r in rows:
+            if kind == "domain" or reason in ("opt_out", "complaint"):
+                conn.execute("UPDATE companies SET status='do_not_contact', updated_at=? WHERE id=?",
+                             (utcnow(), r["company_id"]))
+            conn.execute("UPDATE follow_ups SET status='cancelled', cancel_reason=? WHERE status="
+                         "'scheduled' AND message_id IN (SELECT id FROM messages WHERE company_id=?)",
+                         (f"suppressed: {reason}", r["company_id"]))
+        audit.log(conn, "suppression.added", actor_user_id=actor.id if actor else None,
+                  environment=settings.app_env, entity_type="suppression", entity_id=value,
+                  details={"kind": kind, "reason": reason})
+
+    if in_transaction:
+        _do()
+    else:
+        with transaction(conn):
+            _do()
+
+
+# --------------------------------------------------------------------------- companies
+
+class CompanyIn(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    website: str | None = None
+    company_type_code: str | None = None
+    country_iso2: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+    city: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=40)
+    preferred_language: str | None = None
+    lead_source: str = "manual"
+    source_url: str | None = None
+    notes: str = Field(default="", max_length=4000)
+
+    @field_validator("website")
+    @classmethod
+    def _site(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        v = v.strip()
+        if not v.startswith(("http://", "https://")):
+            v = "https://" + v
+        if not normalise_domain(v):
+            raise ValueError(f"Not a website: {v}")
+        if social_platform(v):
+            raise ValueError("A social profile is not a company website; add it as a social link.")
+        return v
+
+
+def _market_for(conn: sqlite3.Connection, country: str | None, language: str | None) -> str | None:
+    if country:
+        row = conn.execute("SELECT market_code FROM countries WHERE iso2=?", (country,)).fetchone()
+        if row and row["market_code"]:
+            return row["market_code"]
+    if language:  # no market from country: fall back to the language's market
+        row = conn.execute("SELECT code FROM markets WHERE default_language_code=? AND code != 'UAE'",
+                           (language,)).fetchone()
+        return row["code"] if row else None
+    return None
+
+
+def default_assignee(conn: sqlite3.Connection, language: str | None) -> int | None:
+    if language:
+        row = conn.execute("SELECT lo.user_id FROM language_owners lo JOIN users u ON u.id = lo.user_id"
+                           " WHERE lo.language_code=? AND u.is_active=1", (language,)).fetchone()
+        if row:
+            return row["user_id"]
+    # Shared pool: the active seller with the fewest open leads.
+    row = conn.execute(
+        "SELECT u.id, (SELECT COUNT(*) FROM companies c WHERE c.assigned_user_id = u.id AND c.status IN"
+        f" ({','.join('?' * len(OPEN_STATUSES))})) AS n FROM users u"
+        " WHERE u.is_active=1 AND u.role_code IN ('owner','sales_manager','sales_agent')"
+        " ORDER BY n, u.id LIMIT 1", OPEN_STATUSES).fetchone()
+    return row["id"] if row else None
+
+
+def create_company(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                   data: CompanyIn, *, in_transaction: bool = False,
+                   language_source: Literal["manual", "detected"] = "manual") -> tuple[int, bool]:
+    """Create a company, or return the existing one with the same domain.
+    Returns (company_id, created). Refuses suppressed domains."""
+    actor.require(Perm.LEADS_EDIT)
+    domain = normalise_domain(data.website)
+    if domain and is_suppressed(conn, domain=domain):
+        raise LeadError(f"{domain} is on the do-not-contact list.")
+
+    def _do() -> tuple[int, bool]:
+        if domain:
+            row = conn.execute("SELECT id FROM companies WHERE domain=?", (domain,)).fetchone()
+            if row:
+                return row["id"], False
+        else:
+            row = conn.execute("SELECT id FROM companies WHERE lower(name)=lower(?) AND"
+                               " coalesce(country_iso2,'')=coalesce(?, '')",
+                               (data.name.strip(), data.country_iso2)).fetchone()
+            if row:
+                return row["id"], False
+        now = utcnow()
+        lang = data.preferred_language
+        cid = conn.execute(
+            "INSERT INTO companies (name, website, domain, company_type_code, country_iso2, city, phone,"
+            " market_code, preferred_language, language_source, assigned_user_id, lead_source, source_url,"
+            " notes, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (data.name.strip(), data.website, domain, data.company_type_code, data.country_iso2,
+             data.city, data.phone, _market_for(conn, data.country_iso2, lang), lang,
+             language_source if lang else "unknown", default_assignee(conn, lang), data.lead_source,
+             data.source_url, data.notes, actor.id, now, now)).lastrowid
+        audit.log(conn, "company.created", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="company", entity_id=cid,
+                  details={"name": data.name, "domain": domain, "source": data.lead_source})
+        return cid, True
+
+    if in_transaction:
+        return _do()
+    with transaction(conn):
+        return _do()
+
+
+def set_language(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None,
+                 company_id: int, language: str, *, source: Literal["detected", "manual"]) -> bool:
+    """Set the preferred language. Detection never overrides a manual choice.
+    Reassigns by language only while the lead is unassigned or still with the
+    previous language's default owner. Returns True if changed."""
+    if actor is not None:
+        actor.require(Perm.LEADS_EDIT)
+    if not conn.execute("SELECT 1 FROM languages WHERE code=? AND is_active=1", (language,)).fetchone():
+        raise LeadError(f"Unsupported language: {language}")
+    with transaction(conn):
+        c = conn.execute("SELECT * FROM companies WHERE id=?", (company_id,)).fetchone()
+        if source == "detected" and c["language_source"] == "manual":
+            return False
+        if c["preferred_language"] == language and c["language_source"] == source:
+            return False
+        old_default = default_assignee(conn, c["preferred_language"]) if c["preferred_language"] else None
+        assignee = c["assigned_user_id"]
+        if assignee is None or assignee == old_default:
+            assignee = default_assignee(conn, language)
+        market = c["market_code"] or _market_for(conn, c["country_iso2"], language)
+        conn.execute("UPDATE companies SET preferred_language=?, language_source=?, assigned_user_id=?,"
+                     " market_code=?, updated_at=? WHERE id=?",
+                     (language, source, assignee, market, utcnow(), company_id))
+        audit.log(conn, "company.language_set", actor_user_id=actor.id if actor else None,
+                  environment=settings.app_env, entity_type="company", entity_id=company_id,
+                  details={"language": language, "source": source, "assigned_to": assignee})
+    return True
+
+
+def reassign(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+             company_id: int, user_id: int) -> None:
+    actor.require(Perm.LEADS_REASSIGN)
+    with transaction(conn):
+        if not conn.execute("SELECT 1 FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone():
+            raise LeadError("No such active user.")
+        conn.execute("UPDATE companies SET assigned_user_id=?, updated_at=? WHERE id=?",
+                     (user_id, utcnow(), company_id))
+        audit.log(conn, "company.reassigned", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="company", entity_id=company_id, details={"to": user_id})
+
+
+def set_language_owner(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                       language: str, user_id: int | None) -> None:
+    actor.require(Perm.SETTINGS_MANAGE)
+    with transaction(conn):
+        conn.execute("INSERT INTO language_owners (language_code, user_id) VALUES (?,?)"
+                     " ON CONFLICT(language_code) DO UPDATE SET user_id=excluded.user_id",
+                     (language, user_id))
+        audit.log(conn, "settings.language_owner", actor_user_id=actor.id,
+                  environment=settings.app_env, details={"language": language, "user_id": user_id})
+
+
+def save_terminology(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, language: str,
+                     term_en: str, approved_term: str) -> None:
+    actor.require(Perm.SETTINGS_MANAGE)
+    if not term_en.strip() or not approved_term.strip():
+        raise LeadError("Both terms are required.")
+    with transaction(conn):
+        conn.execute("INSERT INTO terminology (language_code, term_en, approved_term) VALUES (?,?,?)"
+                     " ON CONFLICT(language_code, term_en) DO UPDATE SET approved_term=excluded.approved_term",
+                     (language, term_en.strip(), approved_term.strip()))
+        audit.log(conn, "settings.terminology", actor_user_id=actor.id, environment=settings.app_env,
+                  details={"language": language, "term": term_en, "approved": approved_term})
+
+
+def verify_social(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, profile_id: int) -> None:
+    """A person opened the profile and confirmed it belongs to the company."""
+    actor.require(Perm.LEADS_EDIT)
+    with transaction(conn):
+        row = conn.execute("SELECT company_id, url FROM social_profiles WHERE id=?", (profile_id,)).fetchone()
+        conn.execute("UPDATE social_profiles SET verified=1 WHERE id=?", (profile_id,))
+        audit.log(conn, "social.verified", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="company", entity_id=row["company_id"], details={"url": row["url"]})
+
+
+def set_status(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None,
+               company_id: int, status: str, *, in_transaction: bool = False) -> None:
+    if actor is not None:
+        actor.require(Perm.LEADS_EDIT)
+
+    def _do() -> None:
+        cur = conn.execute("SELECT status FROM companies WHERE id=?", (company_id,)).fetchone()
+        if cur and cur["status"] == "do_not_contact" and status != "do_not_contact":
+            raise LeadError("This company opted out. Remove it from suppression first (owner only).")
+        conn.execute("UPDATE companies SET status=?, updated_at=? WHERE id=?",
+                     (status, utcnow(), company_id))
+        audit.log(conn, "company.status", actor_user_id=actor.id if actor else None,
+                  environment=settings.app_env, entity_type="company", entity_id=company_id,
+                  details={"status": status})
+
+    if in_transaction:
+        _do()
+    else:
+        with transaction(conn):
+            _do()
+
+
+def visible_companies_sql(actor: CurrentUser) -> tuple[str, list]:
+    """Sales agents see only their own leads; everyone else with leads.view sees all."""
+    actor.require(Perm.LEADS_VIEW)
+    if actor.role_code == "sales_agent":
+        return " AND c.assigned_user_id = ?", [actor.id]
+    return "", []
+
+
+def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str | None = None,
+                   status: str | None = None, assigned: int | None = None,
+                   search: str | None = None, limit: int = 500) -> list[sqlite3.Row]:
+    extra, args = visible_companies_sql(actor)
+    sql = ("SELECT c.id, c.name, c.domain, c.company_type_code AS type, c.country_iso2 AS country,"
+           " c.city, c.market_code AS market, c.preferred_language AS language, c.status, c.score,"
+           " u.full_name AS assigned_to, c.lead_source, c.updated_at FROM companies c"
+           " LEFT JOIN users u ON u.id = c.assigned_user_id WHERE 1=1" + extra)
+    for col, val in (("c.market_code", market), ("c.status", status), ("c.assigned_user_id", assigned)):
+        if val:
+            sql += f" AND {col}=?"
+            args.append(val)
+    if search:
+        sql += " AND (c.name LIKE ? OR c.domain LIKE ?)"
+        args += [f"%{search}%", f"%{search}%"]
+    return conn.execute(sql + " ORDER BY coalesce(c.score,-1) DESC, c.id DESC LIMIT ?",
+                        (*args, limit)).fetchall()
+
+
+def get_company(conn: sqlite3.Connection, actor: CurrentUser, company_id: int) -> dict:
+    extra, args = visible_companies_sql(actor)
+    row = conn.execute("SELECT c.* FROM companies c WHERE c.id=?" + extra,
+                       (company_id, *args)).fetchone()
+    if not row:
+        raise LeadError("No such company (or not yours).")
+    out = dict(row)
+    out["destinations_of_interest"] = json.loads(out["destinations_of_interest"])
+    out["score_json"] = json.loads(out["score_json"])
+    return out
+
+
+# --------------------------------------------------------------------------- contacts and social
+
+class ContactIn(BaseModel):
+    full_name: str | None = Field(default=None, max_length=160)
+    job_title: str | None = Field(default=None, max_length=160)
+    email: str | None = None
+    phone_e164: str | None = Field(default=None, pattern=r"^\+\d{7,15}$")
+    linkedin_url: str | None = None
+    preferred_language: str | None = None
+    source_url: str | None = None
+    whatsapp_opt_in: bool = False
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        v = v.strip().lower()
+        if not EMAIL_RE.match(v):
+            raise ValueError(f"Not an email address: {v}")
+        return v
+
+
+def add_contact(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None,
+                company_id: int, data: ContactIn, *, in_transaction: bool = False) -> int | None:
+    """Add a contact. Returns None (and adds nothing) for suppressed addresses.
+    An email already known is returned as is."""
+    if actor is not None:
+        actor.require(Perm.LEADS_EDIT)
+    if data.email and is_suppressed(conn, email=data.email):
+        return None
+
+    def _do() -> int:
+        if data.email:
+            row = conn.execute("SELECT id FROM contacts WHERE email=?", (data.email,)).fetchone()
+            if row:
+                return row["id"]
+        generic = bool(data.email and data.email.split("@")[0] in GENERIC_LOCALPARTS)
+        now = utcnow()
+        cid = conn.execute(
+            "INSERT INTO contacts (company_id, full_name, job_title, email, phone_e164, linkedin_url,"
+            " preferred_language, is_generic_address, source_url, whatsapp_opt_in, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (company_id, data.full_name, data.job_title, data.email, data.phone_e164, data.linkedin_url,
+             data.preferred_language, int(generic), data.source_url, int(data.whatsapp_opt_in), now, now)
+        ).lastrowid
+        audit.log(conn, "contact.created", actor_user_id=actor.id if actor else None,
+                  environment=settings.app_env, entity_type="contact", entity_id=cid,
+                  details={"company_id": company_id, "generic": generic, "source": data.source_url})
+        return cid
+
+    if in_transaction:
+        return _do()
+    with transaction(conn):
+        return _do()
+
+
+def add_social(conn: sqlite3.Connection, company_id: int, url: str,
+               found_via: Literal["website", "search", "manual"]) -> bool:
+    platform = social_platform(url)
+    if not platform:
+        return False
+    cur = conn.execute("INSERT OR IGNORE INTO social_profiles (company_id, platform, url, found_via,"
+                       " verified, created_at) VALUES (?,?,?,?,?,?)",
+                       (company_id, platform, url.split("?")[0].rstrip("/"), found_via,
+                        int(found_via == "manual"), utcnow()))
+    return cur.rowcount > 0
+
+
+# --------------------------------------------------------------------------- interactions
+
+Channel = Literal["email", "whatsapp", "linkedin", "phone", "meeting", "note", "system"]
+
+
+def log_interaction(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None, *,
+                    company_id: int, channel: Channel,
+                    direction: Literal["outbound", "inbound", "internal"], body: str = "",
+                    subject: str | None = None, contact_id: int | None = None,
+                    message_id: int | None = None, language: str | None = None,
+                    occurred_at: str | None = None, external_id: str | None = None,
+                    thread_id: str | None = None, from_address: str | None = None,
+                    classification: str | None = None, classified_by: str | None = None,
+                    confidence: float | None = None, meta: dict | None = None,
+                    in_transaction: bool = False) -> int | None:
+    """Record any interaction. Returns None if `external_id` was already recorded."""
+    if actor is not None and channel in ("phone", "meeting", "note", "whatsapp", "linkedin") \
+            and direction != "internal" and message_id is None:
+        actor.require(Perm.INTERACTIONS_LOG)
+
+    def _do() -> int | None:
+        if external_id and conn.execute("SELECT 1 FROM interactions WHERE external_id=?",
+                                        (external_id,)).fetchone():
+            return None
+        iid = conn.execute(
+            "INSERT INTO interactions (company_id, contact_id, message_id, channel, direction,"
+            " language_code, subject, body, occurred_at, recorded_by, external_id, thread_id,"
+            " from_address, classification, classified_by, confidence, meta_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (company_id, contact_id, message_id, channel, direction, language, subject, body,
+             occurred_at or utcnow(), actor.id if actor else None, external_id, thread_id,
+             from_address, classification, classified_by, confidence,
+             json.dumps(meta or {}, ensure_ascii=False))).lastrowid
+        audit.log(conn, f"interaction.{direction}", actor_user_id=actor.id if actor else None,
+                  environment=settings.app_env, entity_type="company", entity_id=company_id,
+                  details={"interaction_id": iid, "channel": channel, "message_id": message_id,
+                           "classification": classification})
+        return iid
+
+    if in_transaction:
+        return _do()
+    with transaction(conn):
+        return _do()
+
+
+def timeline(conn: sqlite3.Connection, actor: CurrentUser, company_id: int) -> list[sqlite3.Row]:
+    get_company(conn, actor, company_id)  # visibility check
+    return conn.execute(
+        "SELECT i.occurred_at, i.channel, i.direction, i.subject, i.body, i.classification,"
+        " i.language_code, u.full_name AS by_user, i.message_id FROM interactions i"
+        " LEFT JOIN users u ON u.id = i.recorded_by WHERE i.company_id=? ORDER BY i.occurred_at DESC,"
+        " i.id DESC", (company_id,)).fetchall()
+
+
+def require_not_contactable_reason(conn: sqlite3.Connection, company_id: int,
+                                   email: str | None = None) -> str | None:
+    """Why this company/contact must not be contacted, or None."""
+    c = conn.execute("SELECT status, domain FROM companies WHERE id=?", (company_id,)).fetchone()
+    if not c:
+        return "No such company."
+    if c["status"] == "do_not_contact":
+        return "The company is marked do-not-contact."
+    if c["domain"] and is_suppressed(conn, domain=c["domain"]):
+        return "The company's domain is suppressed."
+    if email and is_suppressed(conn, email=email):
+        return f"{email} is suppressed."
+    return None
+
+
+__all__ = ["LeadError", "PermissionDenied"]

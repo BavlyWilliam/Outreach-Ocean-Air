@@ -137,9 +137,14 @@ def test_deactivation_removes_access_immediately(conn, settings, owner, amira, a
         _login(conn, settings)
 
 
-def test_amira_role_permissions(amira):
-    assert amira.can(Perm.MESSAGES_APPROVE)
+def test_amira_role_permissions(amira, owner):
+    # Owner decision 2026-12-01: Amira approves only her own-language first contacts
+    # (rules in app/approvals.py) and is the Operational Manager for discounts <= 15%.
+    assert not amira.can(Perm.MESSAGES_APPROVE)
+    assert amira.can(Perm.MESSAGES_APPROVE_FIRST_CONTACT)
     assert amira.can(Perm.DISCOUNT_APPROVE_STANDARD)
+    assert not owner.can(Perm.DISCOUNT_APPROVE_STANDARD)  # technical owner, no discount authority
+    assert not owner.can(Perm.DISCOUNT_APPROVE_HIGH)
     assert not amira.can(Perm.DISCOUNT_APPROVE_HIGH)
     assert not amira.can(Perm.USERS_MANAGE)
 

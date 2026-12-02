@@ -27,3 +27,9 @@ htmlcov/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Raw source photos and editable PhotoCraft files (large; Ocean Air's brand images).
+# The finished email banners in assets/email/ ARE committed. To version the
+# editable designs too, use Git LFS: git lfs track "assets/design/*.pcraft"
+assets/source/
+assets/design/

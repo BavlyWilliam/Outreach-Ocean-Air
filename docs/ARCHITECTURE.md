@@ -1,49 +1,142 @@
 # Architecture
 
-## Shape
+## What the platform does
+
+Finds B2B partners on the internet (travel agencies, tour operators, DMCs, hotels, concierge, corporate travel, events/MICE, cruise operators) in three markets: **Spanish-speaking**, **Italy** and the **UAE**. It researches each company on its own website, scores the fit, matches Ocean Air's approved products to it, drafts personalised outreach in the partner's language, and routes every message, quotation and discount through human approval. Every email, reply, WhatsApp, LinkedIn message, call, meeting and note is recorded.
+
+```mermaid
+flowchart LR
+    subgraph FIND["1 · Find"]
+        O["OpenStreetMap (free)<br/>agencies, operators, hotels by city"]
+        G["Google Search via Gemini<br/>(grounded, in ES / IT / EN / AR)"]
+        P["Google Places API"]
+        CSV["CSV: trade fairs,<br/>associations, LinkedIn by hand"]
+    end
+    subgraph KNOW["2 · Understand"]
+        R["Research their own website<br/>(code: emails, phones, social links,<br/>language · AI: summary, checked quotes)"]
+        S["Score (rules in config/scoring.yaml)"]
+        M["Match approved products"]
+    end
+    subgraph TALK["3 · Talk"]
+        D["Draft in their language<br/>(AI or native templates)"]
+        C["Code checks"]
+        A{{"Human approval"}}
+        X["Send: Gmail API ·<br/>WhatsApp / LinkedIn by a person"]
+    end
+    subgraph DEAL["4 · Close"]
+        I["Inbox sync: replies,<br/>opt-outs, bounces"]
+        F["Follow-ups (max 2, drafts)"]
+        Q["Quotation + discounts<br/>(15% / VP rule)"]
+        B["Opportunities · bookings · revenue"]
+    end
+    O & G & P & CSV --> R --> S --> M --> D --> C --> A --> X --> I
+    I --> F --> A
+    I --> Q --> A
+    Q --> B
+    DB[("SQLite<br/>(PostgreSQL later)")]
+    R & S & D & A & X & I & Q & B -.-> DB
+```
+
+## Shape of the code
 
 ```
-Streamlit UI  ─┐
-               ├──>  app/ services (auth, leads, research, drafting, approvals...)  ──>  SQLite
-CLI (owner) ───┘            │
-                            ├──> Gemini API (research summaries, drafts; validated with Pydantic)
-                            ├──> Company websites and search (read only, robots.txt respected)
-                            └──> Gmail API (send only after approval; test address only while testing)
+ui/ (Streamlit)  ─┐
+                  ├─►  app/ services  ──►  SQLite  (one file per environment: dev, test, prod)
+app/cli.py ───────┘        │
+                           ├─► Gemini (model chain: main for drafting, lite for routine jobs; every call in llm_calls)
+                           ├─► OpenStreetMap Overpass API (free discovery; ODbL, internal use)
+                           ├─► Google Places API (place id kept; other fields 30 days)
+                           ├─► company websites (robots.txt, 1.5 s apart, https only)
+                           └─► Gmail API (send + read-only, per-user OAuth token in data/secrets/)
 ```
 
-* **All rules live in Python services**, not in the UI and not in AI prompts. The UI and CLI only call services; every service checks permissions and writes the audit log. This is what makes "AI can draft but never approve" and "discounts above 15% need the VP" enforceable.
-* **SQLite now, PostgreSQL later.** SQL is kept standard and all access goes through `app/db.py`, so moving to PostgreSQL when the app is deployed for several users is a contained change.
-* **One database per environment** (`dev`, `test`, `prod`), chosen by `APP_ENV`.
+**All rules live in Python services**, never in the UI or in AI prompts. The UI and CLI only call services; every service checks permissions and writes the audit log. Several rules are also database constraints (no approved message without an approver; no self-approved discount; max two follow-ups; append-only audit and approval logs).
 
-## Shared use (you and Amira)
+| Module | Responsibility |
+|---|---|
+| `app/config.py` | Settings from `.env`; refuses a weak pepper; refuses `OUTBOUND_MODE=live` outside prod |
+| `app/db.py`, `app/migrations/*.sql` | Connection, transactions, numbered migrations |
+| `app/auth.py`, `app/security.py`, `app/rbac.py` | Users, one-time codes, sessions, permissions per role |
+| `app/audit.py` | Append-only audit log |
+| `app/catalogue.py`, `app/importers/` | Products, restaurants, menus, typed prices (public / reference / partner) |
+| `app/leads.py` | Companies, dedupe by domain, contacts, social links, suppression, language-based assignment, **interactions** |
+| `app/language.py` | Language detection, opt-out lines, writing guidance, reply rules, commercial-term and claim detection |
+| `app/discovery.py` | OpenStreetMap (free), Gemini grounded search, Google Places, CSV import |
+| `app/research.py` | Website research with verified evidence |
+| `app/scoring.py` + `config/scoring.yaml` | Deterministic score and gates |
+| `app/matching.py` | Approved products for this partner, with reasons |
+| `app/drafting.py` | AI or template drafts in the partner's language |
+| `app/messages.py`, `app/approvals.py` | Draft → submit → approve/reject/changes → execute → result; content hash; checks |
+| `app/mail.py` | Gmail provider, fake provider, HTML email with inline banners |
+| `app/inbox.py` | Reply sync, rule-first classification, opt-outs, follow-up drafts |
+| `app/pricing.py` | Quotations, discount requests and authority |
+| `app/deals.py` | Opportunities (bulk deals) and bookings |
+| `app/assets.py` | Creative asset registry and approval |
+| `app/reports.py` | Funnels and revenue by market, country, language, user, source, channel |
+| `app/backup.py` | Online SQLite backups |
 
-SQLite is a single file on one computer. If Amira ran her own copy, she would have her own separate database. For shared use the app is deployed once on a server (HTTPS) and both of you open it in a browser with your own login, so everything lands in one database. During testing it all runs on the owner's PC.
+## Approval matrix (owner decisions, 2026-12-01)
 
-## Security model
+| Action | Who may approve | Enforced in |
+|---|---|---|
+| First-contact **email** in Spanish, no prices or terms | Amira (sales manager, owns Spanish) or System Owner | `approvals.message_approval_refusal` |
+| Any message in Italian, any follow-up, WhatsApp, LinkedIn, reply | System Owner (or a VP) | same |
+| Any message with prices, rates, discounts, a quote or a booking confirmation | System Owner (or a VP) | same + `language.is_commercial` |
+| Discount up to and including 15 % | Operational Manager = Amira; never her own request | `pricing.decide_discount` + DB CHECK |
+| Discount above 15 % | VP only (none yet: requests wait) | same |
+| Issue a quotation | System Owner (or a VP) | `pricing.approve_quote` |
+| Catalogue item, creative asset for outreach | System Owner | `catalogue`, `assets` |
+| Users, codes, roles | System Owner only | `auth` |
+
+The System Owner is the technical administrator and has **no discount authority**. The AI approves nothing. **Any edit after approval withdraws the approval** (content hash), for messages and quotations.
+
+## Data model (main tables)
+
+* Access: `users`, `roles`, `access_tokens` (one-time codes, hashed), `sessions`, `audit_log`
+* Markets and languages: `languages`, `markets`, `countries` (country → market, never language), `language_owners`
+* Catalogue: `destinations`, `destination_regions`, `products`, `product_components`, `product_prices`, `restaurants`, `menu_categories`, `menu_items`
+* Leads: `companies` (country and preferred language are separate fields), `contacts`, `social_profiles`, `company_sources`, `discovery_runs`, `research_pages`, `company_research`, `product_matches`, `suppression`
+* Outreach: `messages`, `message_versions`, `message_assets`, `message_products`, `approval_events` (append-only), `interactions`, `follow_ups`, `message_templates`, `terminology`, `creative_assets`
+* Commercial: `opportunities`, `quotes`, `quote_lines`, `discount_requests`, `bookings`
+* AI: `llm_calls` (purpose, tokens, outcome; no secrets)
+
+Amounts are integers in minor units (fils, cents). Timestamps are UTC ISO-8601 text.
+
+## Multilingual
+
+English is the internal language. Outreach languages: **Spanish, Italian, English, Arabic**. The preferred language is detected from the company's website (`lang` attribute and words) and can be corrected by hand; a manual choice is never overridden. Messages stay in the conversation's language: follow-ups reuse the original message's language and thread. Drafts are written natively from per-language guidance and approved terminology, and a code check rejects text that is not in the message's language. Adding a language = a row in `languages` plus its stop words, opt-out line and guidance in `app/language.py`.
+
+## Compliance by design
+
+| Topic | What the system does |
+|---|---|
+| Social media | LinkedIn, Instagram, Facebook, TikTok, X are **never fetched** (`web.NEVER_FETCH`). Public profile links are recorded from search results or the company's own website and verified by a person. LinkedIn messages are sent by a person from their own account |
+| OpenStreetMap | Data © OpenStreetMap contributors under ODbL: used internally, credited in the app, the lead list is never published; Overpass queried politely with an identified user agent |
+| Google Places | Place ids kept; other Places fields expire after 30 days (`purge-places`). The company record comes from the company's own website |
+| Google Search grounding | Search suggestions are stored and shown with the results, as Google requires |
+| Websites | robots.txt respected, polite pacing, https only, identified user agent |
+| WhatsApp Business | First message only with the contact's recorded opt-in; sent by a person |
+| Email | Opt-out line in the partner's language on every email; opt-outs and bounces suppress immediately and permanently; daily send limit; one first contact per company; max two follow-ups |
+| Personal data | Prefer published generic addresses; every address keeps its source URL; minimal data |
+| AI | Untrusted text wrapped and labelled; structured outputs validated; quotes verified; no prices, reviews, availability, partnerships or confirmations in AI drafts |
+
+Email marketing law differs by country (Spain's LSSI, Italy's privacy code, GDPR, UAE PDPL, Latin American laws). The platform supports a cautious practice (one-to-one, relevant, published business addresses, easy opt-out) but **is not legal advice**: confirm the approach with Ocean Air's legal adviser before live sending.
+
+## Security
 
 | Concern | Approach |
 |---|---|
-| Login | Email + password. New users first redeem a one-time code issued by the owner to choose their own password |
-| Passwords | scrypt with per-user salt |
-| One-time codes | `OA-XXXX-XXXX-XXXX-XXXX-XXXX` (100 random bits), shown once, stored as HMAC-SHA256 with a server secret (`TOKEN_PEPPER`), single use, expire in 1-30 days (default 7), cancellable. Purposes: activation, password reset. The owner never sets or sees anyone's password |
-| Sessions | Random id stored hashed, expire after `SESSION_TTL_MINUTES`, re-checked on every request |
-| Removing access | Deactivate the user: open sessions end at once |
-| Brute force | 5 failed logins or code attempts lock the account for 15 minutes |
-| Who manages access | Only the `owner` role has `users.manage`; the owner role cannot be assigned; nobody can change their own role |
-| Audit | Append-only `audit_log` (database triggers block UPDATE and DELETE); secrets are redacted |
+| Login | Email + password; first password set with a one-time owner-issued code (100 bits, hashed, expiring, single use) |
+| Passwords | scrypt, per-user salt |
+| Sessions | Random, stored hashed, expire, re-checked each request; deactivation ends them at once |
+| Brute force | 5 failures lock the account for 15 minutes |
+| Secrets | `.env` and `data/secrets/` (OAuth tokens) are ignored by Git |
+| Least privilege | Gmail scopes: `gmail.send` + `gmail.readonly` only; Places and Gemini keys restricted to their APIs |
+| Environments | `dev`, `test`, `prod` use separate databases; live sending only in `prod` |
+| Audit | `audit_log` and `approval_events` refuse UPDATE and DELETE |
+| Backups | `python -m app.cli backup` (online, keeps 30); schedule daily in production |
+| HTTPS | Behind a reverse proxy in production (see DEPLOYMENT.md) |
 
-## Roles
+## Moving to PostgreSQL later
 
-| Role | Who | Can |
-|---|---|---|
-| owner | System Owner | Everything, including users and tokens |
-| sales_manager | Amira | Leads, drafts, approve messages, send, quotes, approve discounts up to 15% |
-| vp | VP | Approve discounts above 15% and special arrangements |
-| sales_agent | future staff | Leads, research, drafts, quotes; cannot approve |
-| viewer | read-only | Dashboards |
-
-Rule planned for Phase 4/5: nobody approves their own message or discount request.
-
-## Markets and languages
-
-Country (where a company is) and preferred language (how they want to be addressed) are separate fields. Markets (`ES_LATAM`, `IT`, `UAE`) group countries and carry a default owner. Adding a language or market is a row in a table, not a code change.
+SQL is standard and all access goes through `app/db.py`. The SQLite-specific pieces are the migration runner (`executescript`), `INSERT OR IGNORE` and `printf` in a few queries; these are the places to adapt.

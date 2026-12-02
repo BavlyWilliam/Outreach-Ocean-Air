@@ -1,0 +1,381 @@
+{
+  "source": "alkhayma.com restaurant and menu pages (rendered in a browser, 2026-12-01)",
+  "extracted_by": "Copied from the rendered menu page. Public prices only, in AED, excluding 5% VAT as the page states. No dietary labels are shown on the page, so none are stored.",
+  "restaurants": [
+    {
+      "name": "Al Khayma Heritage Restaurant, Dubai",
+      "destination_slug": "dubai",
+      "address": null,
+      "description": "Emirati heritage restaurant in Dubai, part of the Al Khayma brand operated with OceanAir Travels. Page tagline: \"Experience the Legacy of Emirati Flavors\". The site shows a Michelin Bib Gourmand mark and Tripadvisor Travelers' Choice 2021 and 2022 badges. Menu prices are public prices in AED and exclude 5% VAT.",
+      "experience": "Traditional Emirati dining in a tented heritage setting: machboos, maragat, harees, biryani, charcoal-grilled tikka, and Emirati desserts such as luqaimat, ferni and umm ali. Breakfast trays are served.",
+      "website_url": "https://alkhayma.com/restaurant/al-khayma-heritage-restaurant-dubai",
+      "menu_url": "https://alkhayma.com/menu/al-khayma-heritage-restaurant-dubai",
+      "source_ref": "https://alkhayma.com/menu/al-khayma-heritage-restaurant-dubai (rendered 2026-12-01)",
+      "menu": [
+        {
+          "name": "Breakfast",
+          "items": [
+            {
+              "name": "Emirati Breakfast Tray",
+              "description": "صينية الريوق الاماراتي.",
+              "price": "99.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Asian Breakfast Tray",
+              "description": "صينية الريوق الأسيوي.",
+              "price": "99.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Egg Shakshuka",
+              "description": "شكشوكه.",
+              "price": "53.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Baidh Wa Tamat",
+              "description": "بيض وطماط.",
+              "price": "53.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Luqaymat & Regag Bread",
+              "description": "لقيمات مع خبز رقاق.",
+              "price": "49.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Emirati Egg Benedict",
+              "description": "بيض بندكت أماراتي.",
+              "price": "49.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Oven Baked Feta Cheese",
+              "description": "جبنة فيتا بالفرن.",
+              "price": "39.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Arabian Breakfast Tray",
+              "description": "صينية الريوق العربي.",
+              "price": "99.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        },
+        {
+          "name": "Salads",
+          "items": [
+            {
+              "name": "Jarjeer Salad",
+              "description": "سلطة جرجير. Rocca leaves, white onion, cherry tomato & Pomegranate seeds, dressed with Pomegranate molasses.",
+              "price": "35.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Tomato Salad with Onion and Lemon Juice",
+              "description": "سلطة طماط بالبصل. Chopped tomato, onion with chopped chili & lemon juice.",
+              "price": "29.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Beetroot Salad",
+              "description": "سلطة الشمندر. Beetroot, walnuts, cherry tomato cucumber and dressed with lemon dressing.",
+              "price": "46.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Oriental Salad",
+              "description": "سلطة شرقية. Tomato, onion, carrot, mix of bell peppers with olive oil & lemon dressing.",
+              "price": "25.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Green Salad",
+              "description": "سلطة خضراء. Mixed green salad with feta scramble, roasted walnuts & refreshing citrus dressing.",
+              "price": "44.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Fattoush",
+              "description": "فتوش. Chunks of tomato, cucumber, water grass, zaatar, green bell pepper, local lettuce, red radish & pomegranate molasses dressing.",
+              "price": "39.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Tabbouleh",
+              "description": "تبوله. Chunks of tomato, cucumber, water grass, zaatar, green bell pepper, local lettuce, red radish & pomegranate molasses dressing.",
+              "price": "34.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        },
+        {
+          "name": "Soups",
+          "items": [
+            {
+              "name": "Seafood Soup",
+              "description": "شوربة المأكولات البحرية. Mix of shrimps, mussels, calamari & crab sticks.",
+              "price": "39.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Lentil Soup",
+              "description": "شوربة عدس. Lentil Soup infused with cumin and served with crispy bread.",
+              "price": "29.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Lamb Harees Soup",
+              "description": "شوربة هريس. Lamb soup with harees (barley).",
+              "price": "35.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        },
+        {
+          "name": "Appetizers",
+          "items": [
+            {
+              "name": "Mutabal",
+              "description": "متبل. Grilled eggplant, tahina, garlic salt & lemon juice.",
+              "price": "38.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Labneh Mint",
+              "description": "لبنه بالنعناع. Labneh mixed with dry mint, lemon juice and olive oil.",
+              "price": "36.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Cold Appetizer Platter",
+              "description": "تشكيله مقبلات باردة. Tabbouleh, Hummus, Mutabal, Labnah, Feta Beetroot Salad.",
+              "price": "89.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Dangaw",
+              "description": "دنغو. Boiled chickpeas with milled Emirati spices.",
+              "price": "24.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Grilled Squid",
+              "description": "نغر مقلي. Fried squid with Tartar sauce.",
+              "price": "45.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Grilled Halloumi",
+              "description": "جبنة حلوم مشوية. Traditional grilled halloumi cheese served with fresh vegetables.",
+              "price": "31.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Cheese Sambousa",
+              "description": "سمبوسة الجبنة. 3 kind of cheese stuffing wrapped with crust sambousa sheets.",
+              "price": "39.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        },
+        {
+          "name": "Main Course",
+          "items": [
+            {
+              "name": "Meat Machboos",
+              "description": "مجبوس لحم. Lamb chunk marinated with our own Emirati machboos spices with saffron rice.",
+              "price": "79.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Meat Biryani",
+              "description": "برياني لحم. Our special spice mix marinated lamb cooked to tender & served with biryani rice.",
+              "price": "79.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Chicken Machboos",
+              "description": "مجبوس دياي. Chicken marinated with our own spices & served with saffron rice.",
+              "price": "69.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Meat Hyderabadi Biryani",
+              "description": "حيدر أبادي برياني. Aromatic spices blended chicken or lamb cooked with basmati rice in clay pot covered with bread.",
+              "price": "85.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Chicken Biryani",
+              "description": "برياني دياي. Our special spice mix marinated chicken cooked to tender & served with biryani rice.",
+              "price": "69.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Grilled Lamb Chops",
+              "description": "ريش. Grilled Lamb Chops with herbs served with vegetables.",
+              "price": "109.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Al Khayma Bedouin Meat Tikka",
+              "description": "تيكا لحم الخيمة البدوية. Old day Emirati spices mixed lamb kebab grilled on charcoal and served with bread.",
+              "price": "89.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        },
+        {
+          "name": "Seafood",
+          "items": [
+            {
+              "name": "Shrimps Machboos",
+              "description": "مجبوس روبيان.",
+              "price": "74.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Shrimps Biryani",
+              "description": "برياني روبيان. Aromatic spices marinated shrimps cooked with biryani rice.",
+              "price": "74.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Kingfish Maragat",
+              "description": "مرقة جنعد.",
+              "price": "74.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Shrimps Maragat",
+              "description": "مرقة روبيان.",
+              "price": "74.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Al Khayma Seafood Maragat",
+              "description": "مرقة الخمية البحرية.",
+              "price": "119.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Grilled Shrimps",
+              "description": "روبيان مقلي. Crispy marinated fried shrimps.",
+              "price": "59.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Grilled Salmon Steak",
+              "description": "ستيك سمك سلمون مشوي. Grilled-pan seared salmon fillet served with roasted vegetables.",
+              "price": "79.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        },
+        {
+          "name": "Desserts",
+          "items": [
+            {
+              "name": "Ferni Emirati Rice Pudding",
+              "description": "فرني. Emirati Rice Pudding with Saffron and Nuts.",
+              "price": "29.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Umm Ali",
+              "description": "أم علي. Arabian warm bread pudding.",
+              "price": "34.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Halwa Al Jibin",
+              "description": "حلاوة الجبن. Milky mozzarella cheese with semolina, wrap rolls stuffed with fresh cream, garnish with pistachio, served with sugar syrup.",
+              "price": "29.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Luqaimat",
+              "description": "لقيمات.",
+              "price": "15.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Lotus Tart",
+              "description": "تارت الوتس. Tart shell stuffed with lotus cream & biscuit.",
+              "price": "34.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Date Pudding",
+              "description": "بودينج التمر. Rich baked date pudding dressed with our signature butter scotch sauce, served with almond flakes & pistachio.",
+              "price": "44.00",
+              "currency": "AED",
+              "dietary": []
+            },
+            {
+              "name": "Pumpkin Béchamel",
+              "description": "قرع البشاميل. Carmelized pumpkin with brown sugar toped with fresh cream, garnish with biscuit crumbs.",
+              "price": "29.00",
+              "currency": "AED",
+              "dietary": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "review_notes": [
+    "Address: the site lists only the Al Khayma office (AAAID bldg, Academic City, Dubai), not the restaurant location. Confirm before approving.",
+    "Booking: the site points table bookings to sales@oceanairtravels.com / +971 55 403 0943 and events to events@oceanairtravels.com / +971 50 304 3976.",
+    "Possible menu typos on the site: \"Grilled Squid\" and \"Grilled Shrimps\" are described as fried; Tabbouleh repeats the Fattoush description.",
+    "Other Al Khayma venues listed (not imported, no menus captured): Al Marmoom Oasis, Al Khayma Heritage Restaurant and Cafe Abu Dhabi, Al Khayma Heritage Restaurant Al Wathba, Al Khayma Camps, Al Badya Village, Al Khayma Lounge."
+  ]
+}

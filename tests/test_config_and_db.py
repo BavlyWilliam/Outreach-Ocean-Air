@@ -75,6 +75,6 @@ def test_upgrade_from_phase_1_database_keeps_owner_login(tmp_path, settings):
     c.execute("INSERT INTO access_tokens (user_id, token_hash, token_prefix, scopes_json,"
               " created_at, created_by, expires_at) VALUES (1,'h','oat_x','[]',?,1,'2099-01-01T00:00:00Z')",
               (now,))
-    assert migrate(c) == ["002_invitation_login.sql"]
+    assert migrate(c)[0] == "002_invitation_login.sql"
     assert c.execute("SELECT used_at FROM access_tokens").fetchone()[0] is not None
     assert auth.login(c, settings, email="o@x.com", password="OwnerPassw0rd!")

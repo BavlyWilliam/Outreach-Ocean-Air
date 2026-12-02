@@ -1,0 +1,688 @@
+{
+  "source": "Morocco Collection Catalogue ENG.pdf (OceanAir Travels, 2026-27)",
+  "extracted_by": "Text extraction of the PDF, reviewed by hand. Prices are not in the catalogue. Grand Marrakech & Sahara days 1-4 read from the rendered page image on 2026-12-01.",
+  "products": [
+    {
+      "kind": "multiday",
+      "title": "Marrakech Essentials",
+      "destination_slug": "marrakech",
+      "category_code": "multiday",
+      "duration_text": "3 days, 2 nights",
+      "duration_days": 3,
+      "starts_in": "Marrakech",
+      "ends_in": "Marrakech",
+      "best_for": "First-timers, short breaks",
+      "summary": "Palaces, street food and Atlas waterfalls in one long weekend.",
+      "highlights": [
+        "Guided Bahia Palace and the Imperial Medina",
+        "Evening street-food tour with 12+ tastings",
+        "Ourika Valley and the Setti Fadma waterfalls",
+        "Ben Youssef Madrasa and Le Jardin Secret"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Arrival and the Imperial Medina",
+          "details": "Guided tour from Jemaa el-Fna: Bahia Palace, the Mellah Souk, El Badi Palace, the Kasbah, Bab Agnaou, and the Saadian Tombs and Koutoubia Mosque from outside. At night, a street-food tour with 12+ tastings."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Ourika Valley and the Atlas foothills",
+          "details": "Berber house visit in Tamzenndirt, argan oil at the Amal Ourika Cooperative, guided hike to the Setti Fadma waterfalls. Lunch by the Ourika River with the lunch option."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Ben Youssef Madrasa, Secret Garden and departure",
+          "details": "Souks, guided Ben Youssef Madrasa visit, copper market, Le Jardin Secret, Mouassine Fountain. Departure in the afternoon."
+        }
+      ],
+      "included": [
+        "Guided Imperial Medina tour",
+        "Street-food tour with 12+ tastings",
+        "Ourika Valley day trip with guide",
+        "Guided Ben Youssef and Secret Garden tour"
+      ],
+      "notes": [
+        "Final timings and stops are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 4-5",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Marrakech, Kasbahs & Desert Nights",
+      "destination_slug": "marrakech",
+      "category_code": "multiday",
+      "duration_text": "4 days, 3 nights",
+      "duration_days": 4,
+      "starts_in": "Marrakech",
+      "ends_in": "Marrakech",
+      "best_for": "Couples, friends and active travellers",
+      "summary": "Medina palaces, a film-set kasbah and an evening under Agafay skies.",
+      "highlights": [
+        "Guided Bahia Palace and the Imperial Medina",
+        "Aït Benhaddou, Ouarzazate and Atlas Studios",
+        "Quad-bike and camel ride in the Agafay Desert",
+        "Desert-camp dinner, evening show and stargazing"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Arrival and the Imperial Medina",
+          "details": "Guided tour of Bahia Palace, the Mellah Souk, El Badi Palace, the Kasbah and Bab Agnaou. Optional evening street-food tour with 12+ tastings."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Ouarzazate, Aït Benhaddou and Atlas Studios",
+          "details": "Cross the High Atlas over the Tizi n'Tichka pass, explore the ksar of Aït Benhaddou, then Ouarzazate and Atlas Studios with the studio option. Back in Marrakech by evening."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Ben Youssef Madrasa, then the Agafay Desert",
+          "details": "Morning in the souks, the Ben Youssef Madrasa and Le Jardin Secret. Afternoon guided quad-bike and camel ride, sunset, dinner and a show at a desert camp, then stargazing."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Free morning and departure",
+          "details": "Last shopping in the souks before departure."
+        }
+      ],
+      "included": [
+        "Guided Imperial Medina tour",
+        "Ouarzazate and Aït Benhaddou day trip",
+        "Guided Ben Youssef and Secret Garden tour",
+        "Agafay quad bike, camel ride, dinner and show"
+      ],
+      "excluded": [
+        "Street-food tour (optional on Day 1)",
+        "Atlas Studios entry (studio option)"
+      ],
+      "notes": [
+        "Final timings and stops are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 6-7",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Marrakech & the Sahara",
+      "destination_slug": "marrakech",
+      "category_code": "multiday",
+      "duration_text": "5 days, 4 nights",
+      "duration_days": 5,
+      "starts_in": "Marrakech",
+      "ends_in": "Marrakech",
+      "best_for": "Bucket-list travellers",
+      "summary": "Cross the High Atlas and spend a night among the Erg Chebbi dunes.",
+      "highlights": [
+        "Camel trek into the Erg Chebbi dunes",
+        "A night at a Berber desert camp in Merzouga",
+        "High Atlas crossing over the Tizi n'Tichka pass",
+        "Medina palaces and 12+ street-food tastings"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Arrival, Imperial Medina and street food",
+          "details": "Guided tour of Bahia Palace, El Badi Palace, the Mellah and Bab Agnaou. At night, a street-food tour with 12+ tastings."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Across the High Atlas",
+          "details": "Over the Tizi n'Tichka pass, with planned stops at Aït Benhaddou and Ouarzazate. Overnight planned in the Dades Valley area."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Into the Sahara: Merzouga",
+          "details": "Planned stop at the Todra Gorge, a camel trek into the Erg Chebbi dunes and a night at a Berber desert camp."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Return to Marrakech",
+          "details": "A morning in the dunes, then the scenic drive back, arriving in the evening."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "Ben Youssef Madrasa, Secret Garden and departure",
+          "details": "Souks, the Ben Youssef Madrasa, Le Jardin Secret and the Mouassine Fountain. Departure in the afternoon."
+        }
+      ],
+      "included": [
+        "Guided Imperial Medina tour",
+        "Street-food tour with 12+ tastings",
+        "3-day Merzouga trek, camel trek and camp night",
+        "Guided Ben Youssef and Secret Garden tour"
+      ],
+      "notes": [
+        "Desert route stops and lodging are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 8-9",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Marrakech, Mountains & Waterfalls",
+      "destination_slug": "marrakech",
+      "category_code": "multiday",
+      "duration_text": "6 days, 5 nights",
+      "duration_days": 6,
+      "starts_in": "Marrakech",
+      "ends_in": "Marrakech",
+      "best_for": "Families and nature lovers",
+      "summary": "Two valleys, two waterfalls, a kasbah and a desert evening, with no long desert drives.",
+      "highlights": [
+        "Ourika Valley and the Setti Fadma waterfalls",
+        "Ouzoud Waterfalls hike and boat ride",
+        "Aït Benhaddou and Atlas Studios, Ouarzazate",
+        "Agafay quad bike, camel ride and dinner show"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Arrival, Imperial Medina and street food",
+          "details": "Bahia Palace, El Badi, the Mellah and Bab Agnaou. At night, 12+ street-food tastings."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Ourika Valley",
+          "details": "Berber house visit, argan cooperative and a guided hike to the Setti Fadma waterfalls. Riverside lunch with the lunch option."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Ouarzazate, Aït Benhaddou and Atlas Studios",
+          "details": "Over the Tizi n'Tichka pass to the ksar of Aït Benhaddou, then Ouarzazate and Atlas Studios with the studio option."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Ben Youssef Madrasa, then the Agafay Desert",
+          "details": "Souks, the Madrasa and Le Jardin Secret. Then quad bikes, a camel ride, sunset, dinner, a show and stargazing."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "Ouzoud Waterfalls",
+          "details": "Guided hike through olive groves to the falls, a boat ride at their foot and terrace lunch with those options."
+        },
+        {
+          "day_or_time": "Day 6",
+          "title": "Free morning and departure",
+          "details": ""
+        }
+      ],
+      "included": [
+        "Imperial Medina and Ben Youssef tours",
+        "Street-food tour with 12+ tastings",
+        "Ourika and Ouzoud day trips",
+        "Ouarzazate and Aït Benhaddou day trip",
+        "Agafay quad, camel, dinner and show"
+      ],
+      "notes": [
+        "Wildlife sightings are not guaranteed.",
+        "Final timings and stops are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 10-11",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Grand Marrakech & Sahara",
+      "destination_slug": "marrakech",
+      "category_code": "multiday",
+      "duration_text": "7 days, 6 nights",
+      "duration_days": 7,
+      "starts_in": "Marrakech",
+      "ends_in": "Marrakech",
+      "best_for": "Travellers who want it all",
+      "summary": "The medina, the mountains, the Sahara and the Ouzoud falls in one week.",
+      "highlights": [
+        "Atlas 5 Valleys hike with a Berber family lunch",
+        "Merzouga camel trek and desert-camp night",
+        "Ouzoud Waterfalls hike and boat ride",
+        "Medina palaces and 12+ street-food tastings"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Arrival, Imperial Medina and street food",
+          "details": "Bahia Palace, El Badi, the Mellah and Bab Agnaou, then 12+ street-food tastings at night."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Premium Atlas Mountains: 5 Valleys hike",
+          "details": "Mint tea in the Ourika Valley, Oukaimeden views, a Sidi Fares village hike and lunch with a Berber family."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Across the High Atlas",
+          "details": "Over the Tizi n'Tichka pass, with planned stops at Ait Benhaddou and Ouarzazate. Night in the Dades Valley area."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Into the Sahara: Merzouga",
+          "details": "Via the Todra Gorge to the Erg Chebbi dunes for a camel trek and a night at a Berber camp."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "Return to Marrakech",
+          "details": "A morning in the dunes, then the scenic drive back."
+        },
+        {
+          "day_or_time": "Day 6",
+          "title": "Ouzoud Waterfalls",
+          "details": "Guided hike to the falls, a boat ride at their foot and terrace lunch with those options."
+        },
+        {
+          "day_or_time": "Day 7",
+          "title": "Ben Youssef Madrasa, Secret Garden and departure",
+          "details": ""
+        }
+      ],
+      "included": [
+        "Imperial Medina and Ben Youssef tours",
+        "Street-food tour with 12+ tastings",
+        "Atlas 5 Valleys hike and lunch",
+        "3-day Merzouga trip and camp night",
+        "Ouzoud Waterfalls day trip"
+      ],
+      "notes": [
+        "REVIEW: days 1 to 4 were read from the page image on page 13 (they are not in the PDF text layer). Check them against pages 12-13 before approving.",
+        "This journey is missing from the catalogue's contents table.",
+        "Desert route stops, lodging and host venues are confirmed at booking.",
+        "Wildlife sightings are not guaranteed."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 12-13",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "North & the Blue City",
+      "destination_slug": "morocco",
+      "category_code": "multiday",
+      "duration_text": "6 days, 5 nights",
+      "duration_days": 6,
+      "starts_in": "Tangier",
+      "ends_in": "Rabat or Casablanca",
+      "best_for": "Culture lovers and photographers",
+      "summary": "From the Strait of Gibraltar to the blue lanes of Chefchaouen and the medina of Fes.",
+      "highlights": [
+        "Tangier kasbah and the Caves of Hercules",
+        "Two days in blue Chefchaouen",
+        "Guided Fes el-Bali and the Chouara tannery",
+        "Rabat's Hassan Tower and Kasbah of the Udayas"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Tangier",
+          "details": "Arrival, kasbah and medina walk, Cap Spartel and the Caves of Hercules."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Tetouan to Chefchaouen",
+          "details": "The white medina of Tetouan, then on to the Rif mountains and Chefchaouen."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Chefchaouen",
+          "details": "Wander the blue medina, Ras El Maa spring, sunset at the Spanish Mosque viewpoint."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "To Fes",
+          "details": "Scenic drive through the Rif to Fes; evening at leisure."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "Fes el-Bali",
+          "details": "Guided medina tour: Bou Inania Madrasa, Al-Attarine Madrasa, Nejarine fountain, Chouara tannery terraces."
+        },
+        {
+          "day_or_time": "Day 6",
+          "title": "Rabat and departure",
+          "details": "Hassan Tower, Mausoleum of Mohammed V, Kasbah of the Udayas; transfer for departure."
+        }
+      ],
+      "included": [
+        "Guided city tours in Tangier, Chefchaouen, Fes and Rabat",
+        "Transport between cities as per itinerary"
+      ],
+      "notes": [
+        "A cooking class or artisan tour can be added.",
+        "Final timings and stops are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 14-15",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Marrakech & the Atlantic Coast",
+      "destination_slug": "morocco",
+      "category_code": "multiday",
+      "duration_text": "7 days, 6 nights",
+      "duration_days": 7,
+      "starts_in": "Marrakech",
+      "ends_in": "Agadir",
+      "best_for": "Families and beach-and-culture lovers",
+      "summary": "Palaces and souks, then sea breezes in Essaouira and the surf coast of Taghazout.",
+      "highlights": [
+        "Marrakech palaces and 12+ street-food tastings",
+        "Essaouira's ramparts, port and UNESCO medina",
+        "Women's argan cooperative visit",
+        "Taghazout beaches and Paradise Valley"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Marrakech",
+          "details": "Arrival, guided Imperial Medina tour (Bahia Palace, El Badi, Mellah, Bab Agnaou), 12+ street-food tastings at night."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Marrakech",
+          "details": "Ben Youssef Madrasa, souks and Le Jardin Secret; free afternoon."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "To Essaouira",
+          "details": "Drive west with a stop at a women's argan cooperative; sunset on the Skala ramparts."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Essaouira",
+          "details": "Fishing port, UNESCO medina, thuya woodcraft workshops, beach time."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "To Taghazout",
+          "details": "Coastal drive to the surf village of Taghazout; optional surf lesson."
+        },
+        {
+          "day_or_time": "Day 6",
+          "title": "Paradise Valley and Agadir",
+          "details": "Palm-lined gorge and natural pools, then sunset at the Agadir Oufella kasbah."
+        },
+        {
+          "day_or_time": "Day 7",
+          "title": "Departure from Agadir",
+          "details": ""
+        }
+      ],
+      "included": [
+        "Guided Marrakech tours and street-food tour",
+        "Transport Marrakech-Essaouira-Taghazout-Agadir",
+        "Argan cooperative visit"
+      ],
+      "excluded": [
+        "Surf lesson (optional)"
+      ],
+      "notes": [
+        "A cooking class or artisan tour can be added.",
+        "Final timings and stops are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 16-17",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Imperial Cities of Morocco",
+      "destination_slug": "morocco",
+      "category_code": "multiday",
+      "duration_text": "8 days, 7 nights",
+      "duration_days": 8,
+      "starts_in": "Casablanca",
+      "ends_in": "Marrakech",
+      "best_for": "First-time visitors to Morocco and history lovers",
+      "summary": "Casablanca, Rabat, Meknes, Fes and Marrakech, with the blue city of Chefchaouen.",
+      "highlights": [
+        "Inside the Hassan II Mosque, Casablanca",
+        "Roman Volubilis and imperial Meknes",
+        "A full guided day in the Fes medina",
+        "Marrakech palaces and street food"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Casablanca",
+          "details": "Arrival, guided visit of the Hassan II Mosque, the Corniche."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Rabat to Chefchaouen",
+          "details": "Hassan Tower, Mausoleum of Mohammed V and Kasbah of the Udayas, then to Chefchaouen."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Chefchaouen",
+          "details": "The blue medina and Spanish Mosque viewpoint at sunset."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Volubilis and Meknes to Fes",
+          "details": "Roman mosaics of Volubilis, Bab Mansour and Moulay Ismail's imperial city."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "Fes",
+          "details": "Guided Fes el-Bali: Bou Inania Madrasa, Chouara tannery, artisans' quarters."
+        },
+        {
+          "day_or_time": "Day 6",
+          "title": "Fes to Marrakech",
+          "details": "Through the Middle Atlas via Ifrane and the cedar forest, home of Barbary macaques."
+        },
+        {
+          "day_or_time": "Day 7",
+          "title": "Marrakech",
+          "details": "Imperial Medina tour and 12+ street-food tastings."
+        },
+        {
+          "day_or_time": "Day 8",
+          "title": "Departure",
+          "details": "Ben Youssef Madrasa, Le Jardin Secret and departure."
+        }
+      ],
+      "included": [
+        "Guided tours in each imperial city",
+        "Transport between cities as per itinerary",
+        "Street-food tour in Marrakech"
+      ],
+      "notes": [
+        "Wildlife sightings are not guaranteed.",
+        "A cooking class or artisan tour can be added.",
+        "Final timings and stops are confirmed at booking.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 18-19",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "multiday",
+      "title": "Grand Morocco",
+      "destination_slug": "morocco",
+      "category_code": "multiday",
+      "duration_text": "10 days, 9 nights",
+      "duration_days": 10,
+      "starts_in": "Casablanca",
+      "ends_in": "Marrakech",
+      "best_for": "Travellers who want to see it all",
+      "summary": "Imperial cities, the blue city, the Sahara and the High Atlas in one journey.",
+      "highlights": [
+        "Casablanca, Rabat, Meknes, Fes and Marrakech",
+        "Chefchaouen's blue medina",
+        "Camel trek and a night in the Erg Chebbi dunes",
+        "Todra Gorge, Dades Valley and Aït Benhaddou"
+      ],
+      "itinerary": [
+        {
+          "day_or_time": "Day 1",
+          "title": "Casablanca to Rabat",
+          "details": "Hassan II Mosque, then Rabat's Hassan Tower and Kasbah of the Udayas."
+        },
+        {
+          "day_or_time": "Day 2",
+          "title": "Chefchaouen",
+          "details": "Drive to the Rif mountains and wander the blue medina."
+        },
+        {
+          "day_or_time": "Day 3",
+          "title": "Volubilis and Meknes to Fes",
+          "details": "Roman ruins and the imperial city of Moulay Ismail."
+        },
+        {
+          "day_or_time": "Day 4",
+          "title": "Fes",
+          "details": "Guided medina day: madrasas, Chouara tannery and artisans' quarters."
+        },
+        {
+          "day_or_time": "Day 5",
+          "title": "Into the Sahara",
+          "details": "Via Ifrane and the Middle Atlas to Merzouga; camel trek and a night at a Berber desert camp."
+        },
+        {
+          "day_or_time": "Day 6",
+          "title": "Todra Gorge and Dades Valley",
+          "details": "Sunrise in the dunes, then the canyons of Todra and the Dades Valley."
+        },
+        {
+          "day_or_time": "Day 7",
+          "title": "Aït Benhaddou to Marrakech",
+          "details": "Ouarzazate and the ksar of Aït Benhaddou, over the Tizi n'Tichka pass."
+        },
+        {
+          "day_or_time": "Day 8",
+          "title": "Marrakech",
+          "details": "Imperial Medina tour and 12+ street-food tastings."
+        },
+        {
+          "day_or_time": "Day 9",
+          "title": "Atlas Mountains",
+          "details": "Ourika Valley, Berber house visit and Setti Fadma waterfalls."
+        },
+        {
+          "day_or_time": "Day 10",
+          "title": "Departure",
+          "details": "Ben Youssef Madrasa, Le Jardin Secret and departure."
+        }
+      ],
+      "included": [
+        "Guided city tours",
+        "Transport throughout",
+        "Camel trek and desert camp night",
+        "Street-food tour",
+        "Ourika day trip"
+      ],
+      "notes": [
+        "Route stops and lodging are confirmed at booking.",
+        "A cooking class or artisan tour can be added.",
+        "Monument admission fees are paid separately unless stated."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 20-21",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Marrakech riad cooking class",
+      "destination_slug": "marrakech",
+      "category_code": "cooking_class",
+      "summary": "Shop the souk for spices with a local cook, then prepare tagine, Moroccan salads and bread, and eat what you make.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Berber family cooking in the Atlas",
+      "destination_slug": "marrakech",
+      "category_code": "cooking_class",
+      "summary": "Learn to cook a tagine and bake bread in a village home.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Fes cooking workshop",
+      "destination_slug": "morocco",
+      "category_code": "cooking_class",
+      "summary": "Classic Fassi dishes and pastries in a traditional house.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Marrakech artisans' quarters tour",
+      "destination_slug": "marrakech",
+      "category_code": "artisan",
+      "summary": "Metalworkers, leather, woodcarving and carpet weavers in the souks.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Fes crafts walk",
+      "destination_slug": "morocco",
+      "category_code": "artisan",
+      "summary": "The Chouara tannery, zellige tile makers, brass and weaving workshops.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Essaouira woodcraft",
+      "destination_slug": "morocco",
+      "category_code": "artisan",
+      "summary": "Thuya wood workshops by the ramparts.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    },
+    {
+      "kind": "experience",
+      "title": "Women's argan cooperative",
+      "destination_slug": "morocco",
+      "category_code": "artisan",
+      "summary": "See argan oil made by hand.",
+      "notes": [
+        "Add-on to any Morocco journey. Availability and timings confirmed at booking."
+      ],
+      "source_ref": "Morocco Collection Catalogue 2026-27 (PDF), page 22",
+      "source_type": "pdf",
+      "languages": []
+    }
+  ]
+}

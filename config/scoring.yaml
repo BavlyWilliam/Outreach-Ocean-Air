@@ -1,0 +1,50 @@
+# Lead scoring rules. Edit these numbers, not the code. Changing anything here
+# changes the rules version (a hash) stored with every score, so old and new
+# scores can be compared. Scores are 0-100.
+
+qualify_threshold: 55
+
+# Gates: if any fails, the lead is not_fit whatever its score.
+gates:
+  needs_website: true
+  needs_email_or_phone: true
+  # Research says it is not a travel business (airline, visa office, real estate...).
+  needs_travel_business: true
+  # In these markets a partner must sell trips ABROAD to its own customers, or already
+  # sell one of our regions. (UAE partners sell our experiences to visitors: no gate.)
+  needs_outbound_in_markets: [ES_LATAM, IT]
+
+weights:
+  # How well the business model fits reselling Ocean Air products.
+  company_type:
+    tour_operator: 25
+    dmc: 22
+    travel_agency: 20
+    corporate_travel: 20
+    events_mice: 18
+    cruise_shore: 16
+    concierge: 12
+    hotel_resort: 12
+    other: 0
+  # Per Ocean Air region they already sell (uae, egypt, morocco, croatia, oman, qatar).
+  region_overlap_each: 10
+  region_overlap_max: 30
+  # Sells trips abroad to its own customers.
+  outbound_travel: 10
+  # Reachability.
+  named_contact: 8
+  generic_email: 5
+  phone: 3
+  # A language the team works in (es, it, en, ar).
+  language_supported: 5
+  # Priority markets.
+  market:
+    ES_LATAM: 5
+    IT: 5
+    UAE: 5
+  size:
+    large: 10
+    medium: 7
+    small: 4
+    unknown: 2
+  social_presence: 4
