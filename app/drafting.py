@@ -21,7 +21,7 @@ from . import llm
 from .auth import CurrentUser
 from .config import Settings
 from .language import GUIDANCE
-from .leads import get_company
+from .leads import check_email_domains, get_company
 from .matching import COUNTRY_REGION, approved_restaurants, match_company, stored_matches
 from .messages import create as create_message
 from .research import latest_research
@@ -184,6 +184,8 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
         " ON d.id=p.destination_id WHERE p.status='approved'")}
     allowed = [products[m["product_id"]] for m in matches if m["product_id"] in products][:6]
     contact = conn.execute("SELECT * FROM contacts WHERE id=?", (contact_id,)).fetchone() if contact_id else None
+    if contact and contact["email"] and contact["mx_status"] is None:
+        check_email_domains(conn, company_id=company_id)  # DNS only; the draft checks read the result
     sender = actor.full_name
     previous = conn.execute("SELECT subject, body FROM messages WHERE id=?", (follow_up_of,)).fetchone() \
         if follow_up_of else None

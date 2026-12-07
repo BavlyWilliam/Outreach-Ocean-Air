@@ -20,7 +20,9 @@ _BLOCK_TAGS = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "tr",
 
 
 class FetchError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # HTTP status when the server answered, else None
 
 
 # Platforms whose terms forbid scraping. Never fetched, whatever robots.txt says.
@@ -106,8 +108,13 @@ class PoliteFetcher:
             rp = urllib.robotparser.RobotFileParser()
             try:
                 rp.parse(self._get(root + "/robots.txt").splitlines())
-            except FetchError:
-                rp.parse([])  # no robots.txt: everything allowed
+            except FetchError as e:
+                if e.status is not None and 400 <= e.status < 500:
+                    rp.parse([])  # no robots.txt (404, 403 ...): everything allowed (RFC 9309)
+                else:
+                    # Server error, timeout or no answer: robots.txt is unreachable, so the
+                    # whole site is treated as disallowed for now (RFC 9309, section 2.3.1.4).
+                    rp.parse(["User-agent: *", "Disallow: /"])
             self._robots[root] = rp
         return self._robots[root].can_fetch(USER_AGENT, url)
 
@@ -121,6 +128,8 @@ class PoliteFetcher:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 charset = resp.headers.get_content_charset() or "utf-8"
                 return resp.read(5_000_000).decode(charset, errors="replace")
+        except urllib.error.HTTPError as e:
+            raise FetchError(f"{url}: {e}", status=e.code) from None
         except (urllib.error.URLError, TimeoutError) as e:
             raise FetchError(f"{url}: {e}") from None
         finally:
@@ -134,7 +143,8 @@ class PoliteFetcher:
             raise FetchError(f"{host} is a platform whose terms forbid automated access; "
                              "it is never fetched. Social links are recorded, not scraped.")
         if not self.allowed(url):
-            raise FetchError(f"robots.txt does not allow fetching {url}")
+            raise FetchError(f"robots.txt does not allow fetching {url} (or the site's robots.txt could "
+                             "not be read; try again later or check the site yourself)")
         return self._get(url)
 
 

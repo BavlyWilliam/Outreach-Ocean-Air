@@ -1,7 +1,7 @@
 """Email transport: one interface, two implementations.
 
   * GmailProvider: the Gmail API, with the least-privilege scopes the app
-    needs (send, and read-only to record replies). Each user connects their
+    needs (compose drafts, and read-only to record replies). Each user connects their
     own mailbox once (`python -m app.cli gmail-connect`); the OAuth token is
     stored under data/secrets/ (ignored by Git), never in the database.
   * FakeMailProvider: an in-memory mailbox for tests and demos.
@@ -17,12 +17,13 @@ import mimetypes
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, parseaddr
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
 from .config import PROJECT_ROOT, SECRETS_DIR, Settings
 
-GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.send",
+GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.compose",
                 "https://www.googleapis.com/auth/gmail.readonly"]
 
 
@@ -53,12 +54,15 @@ class OutgoingEmail:
     thread_id: str | None = None
     in_reply_to: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
+    rfc822_message_id: str | None = None
 
 
 class MailProvider(Protocol):
     address: str
 
     def send(self, email: OutgoingEmail) -> tuple[str, str]: ...      # (message id, thread id)
+    def create_draft(self, email: OutgoingEmail) -> tuple[str, str]: ...  # (draft id, thread id)
+    def find_sent_by_message_id(self, message_id: str) -> MailItem | None: ...
     def thread_messages(self, thread_id: str) -> list[MailItem]: ...
 
 
@@ -94,7 +98,7 @@ def to_mime(email: OutgoingEmail, from_address: str) -> EmailMessage:
     msg["To"] = email.to
     msg["From"] = formataddr((email.from_name, from_address))
     msg["Subject"] = email.subject
-    msg["Message-ID"] = make_msgid(domain=from_address.split("@")[-1])
+    msg["Message-ID"] = email.rfc822_message_id or make_msgid(domain=from_address.split("@")[-1])
     if email.in_reply_to:
         msg["In-Reply-To"] = email.in_reply_to
         msg["References"] = email.in_reply_to
@@ -117,10 +121,21 @@ def gmail_token_path(user_id: int) -> Path:
     return SECRETS_DIR / f"gmail_token_user{user_id}.json"
 
 
-def gmail_connect(settings: Settings, user_id: int) -> str:
+def mailbox_mismatch(expected_email: str | None, connected: str) -> str | None:
+    """Each app user connects their own mailbox only: the Italian seller's emails
+    must come from the Italian seller's address, Amira's from hers."""
+    if expected_email and connected.strip().lower() != expected_email.strip().lower():
+        return (f"You signed in to Google as {connected}, but this app user is {expected_email}. "
+                f"Nothing was connected. Run gmail-connect again and choose {expected_email} "
+                "in the Google window (use 'Use another account' if needed).")
+    return None
+
+
+def gmail_connect(settings: Settings, user_id: int, expected_email: str | None = None) -> str:
     """One-time OAuth consent in the browser for the user's own mailbox.
     Returns the connected address. Requires the OAuth client file from
-    Google Cloud (Desktop app) at GMAIL_CLIENT_SECRETS."""
+    Google Cloud (Desktop app) at GMAIL_CLIENT_SECRETS. With expected_email,
+    a different Google account is refused and its token deleted."""
     try:
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError as e:  # pragma: no cover
@@ -129,10 +144,17 @@ def gmail_connect(settings: Settings, user_id: int) -> str:
         raise MailError(f"OAuth client file not found: {settings.gmail_client_secrets}. "
                         "See docs/SETUP-GOOGLE.md.")
     flow = InstalledAppFlow.from_client_secrets_file(str(settings.gmail_client_secrets), GMAIL_SCOPES)
-    creds = flow.run_local_server(port=0, prompt="consent")
+    kwargs = {"login_hint": expected_email} if expected_email else {}
+    creds = flow.run_local_server(port=0, prompt="consent", **kwargs)
     SECRETS_DIR.mkdir(parents=True, exist_ok=True)
-    gmail_token_path(user_id).write_text(creds.to_json(), encoding="utf-8")
-    return GmailProvider(settings, user_id).address
+    path = gmail_token_path(user_id)
+    path.write_text(creds.to_json(), encoding="utf-8")
+    address = GmailProvider(settings, user_id).address
+    problem = mailbox_mismatch(expected_email, address)
+    if problem:
+        path.unlink(missing_ok=True)
+        raise MailError(problem)
+    return address
 
 
 class GmailProvider:
@@ -149,7 +171,14 @@ class GmailProvider:
         creds = Credentials.from_authorized_user_file(str(path), GMAIL_SCOPES)
         if not creds.valid:
             if creds.expired and creds.refresh_token:
-                creds.refresh(Request())
+                from google.auth.exceptions import RefreshError
+                try:
+                    creds.refresh(Request())
+                except RefreshError as e:
+                    # External apps in "Testing" get Gmail connections that end after 7 days.
+                    raise MailError("Your Gmail connection has expired or was revoked (Google ends connections "
+                                    "of apps in 'Testing' after 7 days). Reconnect: python -m app.cli "
+                                    "gmail-connect") from e
                 path.write_text(creds.to_json(), encoding="utf-8")
             else:
                 raise MailError("The Gmail connection expired. Run gmail-connect again.")
@@ -166,6 +195,41 @@ class GmailProvider:
         except Exception as e:  # googleapiclient.errors.HttpError and network errors
             raise MailError(f"Gmail refused the message: {e}") from None
         return res["id"], res["threadId"]
+
+    def create_draft(self, email: OutgoingEmail) -> tuple[str, str]:
+        """Create an unsent Gmail draft. The user sends it from Gmail after review."""
+        raw = base64.urlsafe_b64encode(to_mime(email, self.address).as_bytes()).decode()
+        message: dict = {"raw": raw}
+        if email.thread_id:
+            message["threadId"] = email.thread_id
+        try:
+            draft = self._svc.users().drafts().create(
+                userId="me", body={"message": message}).execute()
+        except Exception as e:
+            raise MailError(f"Gmail refused to create the draft: {e}") from None
+        return draft["id"], draft.get("message", {}).get("threadId", email.thread_id or "")
+
+    def find_sent_by_message_id(self, message_id: str) -> MailItem | None:
+        """Find the manually sent copy by its stable RFC Message-ID header."""
+        bare_id = message_id.strip().strip("<>")
+        try:
+            found = self._svc.users().messages().list(
+                userId="me", q=f"in:sent rfc822msgid:{bare_id}", maxResults=1).execute()
+            items = found.get("messages", [])
+            if not items:
+                return None
+            m = self._svc.users().messages().get(
+                userId="me", id=items[0]["id"], format="full").execute()
+        except Exception as e:
+            raise MailError(f"Could not check Gmail sent mail: {e}") from None
+        payload = m.get("payload", {})
+        hdrs = {h["name"]: h["value"] for h in payload.get("headers", [])}
+        return MailItem(
+            external_id=m["id"], thread_id=m.get("threadId", ""),
+            from_address=parseaddr(hdrs.get("From", ""))[1].lower(),
+            to_address=parseaddr(hdrs.get("To", ""))[1].lower(),
+            subject=hdrs.get("Subject", ""), body=_plain_text(payload),
+            sent_at=_iso_from_ms(m.get("internalDate")), headers=hdrs)
 
     def thread_messages(self, thread_id: str) -> list[MailItem]:
         t = self._svc.users().threads().get(userId="me", id=thread_id, format="full").execute()
@@ -206,6 +270,7 @@ class FakeMailProvider:
     def __init__(self, address: str = "owner@example.com") -> None:
         self.address = address
         self.sent: list[OutgoingEmail] = []
+        self.drafts: dict[str, OutgoingEmail] = {}
         self.threads: dict[str, list[MailItem]] = {}
         self.fail_next = False
 
@@ -220,8 +285,28 @@ class FakeMailProvider:
                                                          email.subject, email.text, "2026-12-01T10:00:00Z"))
         return mid, tid
 
+    def create_draft(self, email: OutgoingEmail) -> tuple[str, str]:
+        did = f"d{len(self.drafts) + 1}"
+        tid = email.thread_id or f"t{len(self.drafts) + 1}"
+        self.drafts[did] = email
+        return did, tid
+
+    def find_sent_by_message_id(self, message_id: str) -> MailItem | None:
+        for i, email in enumerate(self.sent, start=1):
+            if email.rfc822_message_id == message_id:
+                tid = email.thread_id or f"t{i}"
+                return next((item for item in self.threads.get(tid, [])
+                             if item.from_address.lower() == self.address.lower()), None)
+        return None
+
+    def send_draft(self, draft_id: str) -> tuple[str, str]:
+        email = self.drafts.pop(draft_id)
+        return self.send(email)
+
     def add_reply(self, thread_id: str, *, from_address: str, body: str, subject: str = "Re:",
-                  headers: dict[str, str] | None = None, sent_at: str = "2026-12-02T09:00:00Z") -> str:
+                  headers: dict[str, str] | None = None, sent_at: str | None = None) -> str:
+        # A reply arrives after the email it answers: default to now, not a fixed date.
+        sent_at = sent_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         items = self.threads.setdefault(thread_id, [])
         mid = f"r{thread_id}-{len(items)}"
         items.append(MailItem(mid, thread_id, from_address, self.address, subject, body, sent_at,

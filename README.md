@@ -2,7 +2,7 @@
 
 An internal platform that finds B2B partners for Ocean Air on the internet (travel agencies, tour operators, DMCs, hotels and resorts, concierge services, corporate travel, event and conference organisers, cruise and shore-excursion operators), researches them, drafts personalised outreach in their language (Spanish, Italian, English, Arabic), routes every message, quotation and discount through human approval, and records every interaction to close partner and bulk deals.
 
-Three markets: **Spanish-speaking** (Amira), **Italy** (System Owner) and the **UAE** (shared), with a consolidated view.
+Three markets: **Spanish-speaking** (Amira's account and mailbox), **Italy** (the Italian seller account and its mailbox) and the **UAE** (shared), with a consolidated view. The System Owner approves and controls; each seller sends from their own Gmail. Who is who on your laptop: [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md).
 
 **Approval first:** nothing reaches anyone outside the company without the required human approval, and any edit after approval withdraws it.
 
@@ -12,13 +12,14 @@ Three markets: **Spanish-speaking** (Amira), **Italy** (System Owner) and the **
 |---|---|---|
 | 1. Foundations | Environments, users and roles, one-time codes, login, audit log | Done |
 | 2. Catalogue | All destinations, 90+ website tours, Morocco Collection (PDF), Al Khayma restaurant and menu, typed prices | Done |
-| 3. Discovery and research | OpenStreetMap (free), Google Search via Gemini, Google Places, CSV; website research with verified evidence; scoring; product matching | Done |
-| 4. Outreach and approval | Native drafts in ES/IT/EN/AR, checks, approval centre, Gmail sending, WhatsApp/LinkedIn, 10 email banners | Done |
+| 3. Discovery and research | OpenStreetMap (free), Google Search via Gemini and Google Places (both billed, opt-in, with quota and cost limits), CSV; website research with verified evidence; scoring; product matching | Done |
+| 4. Outreach and approval | Native drafts in ES/IT/EN/AR, checks, approval centre, Gmail Drafts for manual review and sending, WhatsApp/LinkedIn, 10 email banners | Done |
 | 5. Conversations | Every interaction recorded, inbox sync, opt-outs, bounces, follow-ups (max 2) | Done |
 | 6. Commercial | Quotations, discount authority (15% / VP), opportunities, bookings | Done |
 | 7. Reporting | Pipelines per market and consolidated; funnels by country, language, user, source, channel; revenue | Done |
+| 8. Daily use and safety | *Today* page per person, one switch that stops all outreach, one mailbox per seller, template-leftover and outside-link checks, email-domain check (DNS only), lead export with the reason each fits | Done |
 
-Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **OpenStreetMap** and CSV imports. Optional with billing: Google Search discovery via Gemini, Google Places. Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
+Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **OpenStreetMap** and CSV imports. Optional with billing, off until enabled in `.env`: Google Search discovery via Gemini, Google Places (see [docs/DISCOVERY.md](docs/DISCOVERY.md) for limits and costs). Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
 
 ## Quick start (Windows, PowerShell)
 
@@ -28,18 +29,21 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-Copy-Item .env.example .env        # first time only; then open .env in VS Code
-python -m app.cli new-secret        # copy the output into TOKEN_PEPPER in .env (first time only)
+python -m app.cli new-secret        # first time only: paste the output after TOKEN_PEPPER= in .env
+# .env is the only settings file. Also fill in GEMINI_API_KEY and TEST_EMAIL_ADDRESS there.
 python -m app.cli init-db           # creates or upgrades data\oceanair_dev.sqlite3
 python -m app.cli create-owner      # first time only: email + password
-python -m pytest                    # all tests should pass
+python -m pytest                    # all tests should pass (149)
 python -m app.cli register-assets   # the 10 email banners
 streamlit run ui/streamlit_app.py   # opens http://localhost:8501
 ```
 
 ## Documentation
 
+* [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md): your setup now: three accounts, two seller mailboxes, step by step
+* [docs/WORKFLOW.md](docs/WORKFLOW.md): the whole workflow in plain words, step by step, with a diagram
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it fits together, approval matrix, data model, compliance, security
+* [docs/DISCOVERY.md](docs/DISCOVERY.md): lead search sources, what each needs and costs, quota protection, example searches
 * [docs/PHASE-1.md](docs/PHASE-1.md) access · [docs/PHASE-2.md](docs/PHASE-2.md) catalogue · [docs/PHASES-3-7.md](docs/PHASES-3-7.md) discovery to deals: how to use and verify each part
 * [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md): Gemini search, Places, Gmail
 * [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): running it on a server for you and Amira

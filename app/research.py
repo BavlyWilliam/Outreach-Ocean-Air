@@ -22,8 +22,8 @@ from . import audit, language as lang_mod, llm
 from .auth import CurrentUser
 from .config import Settings
 from .db import transaction, utcnow
-from .leads import (ContactIn, add_contact, add_social, get_company, is_suppressed, normalise_domain,
-                    set_language, social_platform)
+from .leads import (ContactIn, add_contact, add_social, check_email_domains, get_company, is_suppressed,
+                    normalise_domain, set_language, social_platform)
 from .rbac import Perm
 from .web import FetchError, Fetcher, html_lang, html_to_text, links
 
@@ -246,6 +246,8 @@ def research_company(conn: sqlite3.Connection, settings: Settings, actor: Curren
                      (utcnow(), utcnow(), company_id))
         audit.log(conn, "research.done", actor_user_id=actor.id, environment=settings.app_env,
                   entity_type="company", entity_id=company_id, details=report)
+    # Do the published addresses' domains accept email? DNS lookup only (no SMTP probing).
+    report["email_domains"] = check_email_domains(conn, company_id=company_id)
     return report
 
 

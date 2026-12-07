@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from app import discovery, drafting, leads, matching, research, scoring
+from app import discovery, discovery_guard as guard, drafting, leads, matching, research, scoring
 from app.leads import CompanyIn, ContactIn
 from app.rbac import Perm
 from app.research import latest_research
@@ -17,57 +17,102 @@ from ui.common import LANG_NAMES, MARKETS, flash, model, run_action, table, user
 TYPES = discovery.COMPANY_TYPES
 
 
+def _source_banner(conn, settings, code: str) -> str | None:
+    """Show which source this tab uses, what it needs and costs. Returns why it cannot run, or None."""
+    info = guard.SOURCES[code]
+    reason = guard.readiness(conn, settings, code)
+    st.markdown(f"**Source: {info.label}** · Needs: {info.needs} · "
+                f"Key: {'not needed' if not info.billed else ('set' if guard.has_key(settings, code) else 'missing')} · "
+                f"Billing: {'required' if info.billed else 'not needed'}")
+    st.caption(info.cost)
+    if reason:
+        st.warning(reason)
+    return reason
+
+
 def discovery_page(conn, settings, user) -> None:
     st.header("Lead discovery")
     flash()
-    st.caption("Finds companies through OpenStreetMap (free), Google Search via Gemini and Google Places "
-               "(both need billing on the Google project). LinkedIn, Instagram and Facebook are never "
-               "scraped: public profile links are recorded when they appear in results or on the company's "
-               "own website. Every result is a candidate until research verifies it on its own website.")
+    st.caption("Discovery finds CANDIDATES: a company, its own website, where it was found and why it may fit. "
+               "It never sends anything. Research (Companies page) then verifies each candidate on its own "
+               "website before any outreach. LinkedIn, Instagram, Facebook and Google Maps pages are never "
+               "scraped: Google data comes only from the official APIs.")
     if not user.can(Perm.DISCOVERY_RUN):
         st.warning("You cannot run searches.")
         return
-    tab_o, tab_g, tab_p, tab_csv, tab_manual = st.tabs(["OpenStreetMap (free)", "Google Search (Gemini)",
-                                                        "Google Places", "Import CSV", "Add manually"])
-    with tab_o, st.form("osm"):
-        st.caption(f"Travel agencies, tour operators and 4-5 star hotels that OpenStreetMap lists with a "
-                   f"website. Data {discovery.OSM_ATTRIBUTION}: internal use only.")
-        c1, c2, c3, c4 = st.columns(4)
-        ctype = c1.selectbox("Company type", list(discovery.OSM_FILTERS), key="o_type")
-        location = c2.text_input("City (local name: Milano, Ciudad de México)", "Madrid", key="o_loc")
-        country = c3.text_input("Country code", "ES", max_chars=2, key="o_cc")
-        language = c4.selectbox("Language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="o_lang")
-        limit = st.slider("How many new companies at most", 5, 60, 25, key="o_lim")
-        if st.form_submit_button("Search OpenStreetMap"):
-            with st.spinner("Asking OpenStreetMap…"):
-                run_action(lambda: discovery.run_osm_search(
-                    conn, settings, user, discovery.overpass_client(), company_type=ctype, location=location,
-                    language=language, country_iso2=country or None, limit=limit),
-                    "Search finished. Research the new companies next (Companies page).")
-    with tab_g, st.form("gsearch"):
-        c1, c2, c3 = st.columns(3)
-        ctype = c1.selectbox("Company type", TYPES, key="g_type")
-        location = c2.text_input("City or country", "Madrid", key="g_loc")
-        language = c3.selectbox("Search language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="g_lang")
-        market = st.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "auto"))
-        limit = st.slider("How many companies", 3, 20, 10)
-        if st.form_submit_button("Search"):
-            with st.spinner("Searching Google…"):
-                run_action(lambda: discovery.run_gemini_search(
-                    conn, settings, user, discovery.gemini_grounded_transport(settings), company_type=ctype,
-                    location=location, language=language, market_code=market, limit=limit),
-                    "Search finished. New companies are listed below; research them next.")
-    with tab_p, st.form("places"):
-        c1, c2, c3, c4 = st.columns(4)
-        ctype = c1.selectbox("Company type", TYPES, key="p_type")
-        location = c2.text_input("City", "Milano", key="p_loc")
-        language = c3.selectbox("Language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="p_lang")
-        region = c4.text_input("Country code", "IT", max_chars=2)
-        if st.form_submit_button("Search Places"):
-            run_action(lambda: discovery.run_places_search(
-                conn, settings, user, discovery.places_client(settings), company_type=ctype, location=location,
-                language=language, region_code=region.upper() or None), "Places search finished.")
+    d = settings.discovery
+    with st.expander("Search sources: what each needs, costs and has used", expanded=False):
+        table(guard.source_status(conn, settings))
+        st.caption(f"Each search returns at most {d.max_results} companies. Pause between two requests to the "
+                   f"same source: {d.min_interval_seconds} s. One search per source at a time. A source that "
+                   "answers 'quota used up' or 'billing needed' is paused until the quota resets, never retried. "
+                   f"Identical billed searches are refused for {d.repeat_days} days (their results are saved); "
+                   f"OpenStreetMap answers are reused for {d.osm_cache_days} days. Limits are set in .env.")
+        if user.can(Perm.SETTINGS_MANAGE):
+            for code in ("openstreetmap", "gemini_search", "google_places"):
+                if guard.pause_of(conn, code) and st.button(f"Clear the pause on {guard.SOURCES[code].label}",
+                                                            key=f"unpause_{code}"):
+                    run_action(lambda: guard.clear_pause(conn, settings, user, code), "Pause cleared.")
+    tab_o, tab_g, tab_p, tab_csv, tab_manual = st.tabs(["OpenStreetMap (free)", "Google Search via Gemini (billed)",
+                                                        "Google Places (billed)", "Import CSV (free)",
+                                                        "Add manually"])
+    hi = d.max_results
+    with tab_o:
+        blocked = _source_banner(conn, settings, "openstreetmap")
+        with st.form("osm"):
+            st.caption("Travel agencies, tour operators and 4-5 star hotels that OpenStreetMap lists with a "
+                       f"website. Data {discovery.OSM_ATTRIBUTION}: internal use only. A repeated search is "
+                       "answered from the cache and works even when the source is paused or at its limit.")
+            c1, c2, c3, c4 = st.columns(4)
+            ctype = c1.selectbox("Company type", list(discovery.OSM_FILTERS), key="o_type")
+            location = c2.text_input("City (local name: Milano, Ciudad de México)", "Madrid", key="o_loc")
+            country = c3.text_input("Country code", "ES", max_chars=2, key="o_cc")
+            language = c4.selectbox("Language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="o_lang")
+            limit = st.slider("How many new companies at most", 1, hi, min(10, hi), key="o_lim")
+            if st.form_submit_button("Search OpenStreetMap"):
+                with st.spinner("Asking OpenStreetMap…"):
+                    run_action(lambda: discovery.run_osm_search(
+                        conn, settings, user, discovery.overpass_client(), company_type=ctype, location=location,
+                        language=language, country_iso2=country or None, limit=limit),
+                        "Search finished. Open the run below to see the candidates; research them next.")
+        if blocked:
+            st.caption("Only cached searches can run while this source is unavailable.")
+    with tab_g:
+        blocked = _source_banner(conn, settings, "gemini_search")
+        with st.form("gsearch"):
+            c1, c2, c3 = st.columns(3)
+            ctype = c1.selectbox("Company type", TYPES, key="g_type")
+            location = c2.text_input("City or country", "Madrid", key="g_loc")
+            language = c3.selectbox("Search language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="g_lang")
+            market = st.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "auto"))
+            limit = st.slider("How many companies", 1, min(hi, 20), min(5, hi), key="g_lim")
+            force = st.checkbox("Run again anyway if this exact search ran recently (spends another search)",
+                                key="g_force")
+            if st.form_submit_button("Search Google via Gemini", disabled=bool(blocked)):
+                with st.spinner("Searching Google…"):
+                    run_action(lambda: discovery.run_gemini_search(
+                        conn, settings, user, discovery.gemini_grounded_transport(settings), company_type=ctype,
+                        location=location, language=language, market_code=market, limit=limit, force=force),
+                        "Search finished. Open the run below to see the candidates; research them next.")
+    with tab_p:
+        blocked = _source_banner(conn, settings, "google_places")
+        with st.form("places"):
+            c1, c2, c3, c4 = st.columns(4)
+            ctype = c1.selectbox("Company type", TYPES, key="p_type")
+            location = c2.text_input("City", "Milano", key="p_loc")
+            language = c3.selectbox("Language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="p_lang")
+            region = c4.text_input("Country code", "IT", max_chars=2)
+            limit = st.slider("How many companies", 1, min(hi, 20), min(10, hi), key="p_lim")
+            force = st.checkbox("Run again anyway if this exact search ran recently (spends another request)",
+                                key="p_force")
+            if st.form_submit_button("Search Google Places", disabled=bool(blocked)):
+                with st.spinner("Asking Google Places…"):
+                    run_action(lambda: discovery.run_places_search(
+                        conn, settings, user, discovery.places_client(settings), company_type=ctype,
+                        location=location, language=language, region_code=region.upper() or None, limit=limit,
+                        force=force), "Places search finished. Open the run below to see the candidates.")
     with tab_csv:
+        st.markdown("**Source: CSV import** · Needs: nothing · Key: not needed · Billing: not needed")
         st.write("Columns: " + ", ".join(discovery.CSV_COLUMNS) + " (only `name` is required).")
         label = st.text_input("Where is this list from?", "FITUR 2027 exhibitors")
         up = st.file_uploader("CSV file", type=["csv"])
@@ -92,13 +137,25 @@ def discovery_page(conn, settings, user) -> None:
                 preferred_language=language)), "Company added.")
 
     st.subheader("Recent searches")
-    runs = conn.execute("SELECT id, source, query, status, found, created, duplicates, skipped, started_at,"
-                        " error, search_entry_point FROM discovery_runs ORDER BY id DESC LIMIT 20").fetchall()
-    table([{k: r[k] for k in r.keys() if k != "search_entry_point"} for r in runs])
+    runs = conn.execute("SELECT id, source, query, status, found, created, duplicates, skipped, units,"
+                        " from_cache, started_at, error, search_entry_point FROM discovery_runs"
+                        " ORDER BY id DESC LIMIT 20").fetchall()
+    labels = {c: i.label for c, i in guard.SOURCES.items()}
+    table([{"id": r["id"], "source": labels.get(r["source"], r["source"]), "query": r["query"],
+            "status": r["status"], "found": r["found"], "new": r["created"], "already known": r["duplicates"],
+            "skipped": r["skipped"], "billed units": r["units"], "from cache": "yes" if r["from_cache"] else "",
+            "started (UTC)": r["started_at"], "error": r["error"]} for r in runs], "No searches yet.")
     latest = next((r for r in runs if r["search_entry_point"]), None)
     if latest:
         st.caption("Google Search suggestions for the latest grounded search (shown as Google requires):")
         st.html(latest["search_entry_point"])
+    if runs:
+        pick = {f"{r['id']} · {labels.get(r['source'], r['source'])} · {r['query'][:60]}": r["id"] for r in runs}
+        run_id = pick[st.selectbox("Candidates found by a search", list(pick))]
+        table(discovery.run_candidates(conn, user, run_id),
+              "No candidates kept (all skipped: no own website, a directory or OTA, or on the do-not-contact list).")
+        st.caption("Candidates are not verified yet. Research them on the Companies page: research reads "
+                   "their own website, and outreach to a discovered company is blocked until it has.")
 
 
 def companies_page(conn, settings, user) -> None:
@@ -114,6 +171,16 @@ def companies_page(conn, settings, user) -> None:
     search = c4.text_input("Search")
     rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search)
     table(rows, "No companies yet. Use Lead discovery.")
+    e1, e2 = st.columns(2)
+    e1.download_button("Download all companies with the reason each one fits (CSV)",
+                       leads.export_csv(leads.export_rows(conn, user)).encode("utf-8-sig"),
+                       file_name="ocean_air_companies.csv", mime="text/csv",
+                       help="Internal use only. Lists built from OpenStreetMap must not be published.")
+    if user.can(Perm.LEADS_EDIT) and e2.button("Check contacts' email domains (DNS only, nothing is sent)"):
+        r = run_action(lambda: leads.check_email_domains(conn), rerun=False)
+        if r is not None:
+            st.success(f"Checked: {r['ok']} accept email, {r['no_mail'] + r['no_domain']} do not, "
+                       f"{r['unknown']} could not be checked.")
     pending = [r["id"] for r in rows if r["status"] in ("new",)]
     if pending and user.can(Perm.LEADS_EDIT) and st.button(f"Research the {min(len(pending), 5)} newest new leads"):
         _research(conn, settings, user, pending[:5])

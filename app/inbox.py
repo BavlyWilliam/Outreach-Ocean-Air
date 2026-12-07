@@ -40,11 +40,14 @@ class ReplyClass(BaseModel):
 
 def sync_replies(conn: sqlite3.Connection, settings: Settings, provider: MailProvider,
                  model: llm.JSONModel | None = None) -> dict:
-    """Record new messages in all threads we started. Returns counts."""
+    """Record new messages in the threads this mailbox started. Each seller checks
+    their own mailbox (a thread lives only in the mailbox it was sent from).
+    Returns counts."""
     counts = {"threads": 0, "new": 0, "unsubscribe": 0, "bounce": 0, "out_of_office": 0}
-    threads = conn.execute("SELECT DISTINCT thread_id, company_id FROM messages WHERE channel='email'"
-                           " AND status='sent' AND thread_id IS NOT NULL").fetchall()
     ours = provider.address.lower()
+    threads = conn.execute("SELECT DISTINCT thread_id, company_id FROM messages WHERE channel='email'"
+                           " AND status='sent' AND thread_id IS NOT NULL"
+                           " AND (sent_from IS NULL OR lower(sent_from)=?)", (ours,)).fetchall()
     for t in threads:
         counts["threads"] += 1
         for item in provider.thread_messages(t["thread_id"]):

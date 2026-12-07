@@ -6,9 +6,13 @@ Rules enforced here:
   * A suppressed domain or email is never added, drafted to or sent to.
   * Country and preferred language are separate; detection never overrides a
     language a person set by hand.
-  * Default owner by language (language_owners): Spanish -> Amira,
-    Italian -> System Owner, English/Arabic -> shared pool, given to the
-    active seller with the fewest open leads. Only leads.reassign moves leads.
+  * Default owner by language (language_owners, set in Settings): each
+    language's seller account (e.g. Spanish -> Amira, Italian -> the Italian
+    seller); empty -> shared pool, given to the active seller with the fewest
+    open leads. leads.reassign moves one lead; set_language_owner can move a
+    language's not-yet-contacted leads and unsubmitted drafts to the new owner.
+  * A contact's email domain is checked with a DNS lookup of its mail servers
+    (MX) only: no SMTP probing, no test emails (check_email_domains).
   * Every interaction (email in/out, WhatsApp, LinkedIn, call, meeting, note)
     is a row in `interactions`.
 """
@@ -57,6 +61,36 @@ def normalise_domain(url_or_domain: str | None) -> str | None:
     return host if "." in host else None
 
 
+# Subdomains that are only a language or device version of the same company site:
+# 'es.viajessol.es', 'm.viajessol.es' and 'viajessol.es' are one company.
+SITE_VARIANT_LABELS = ("www", "www1", "www2", "www3", "m", "mobile", "web",
+                       "en", "es", "it", "ar", "fr", "de", "pt", "nl", "ru", "zh")
+# Second-level labels of country domains ('com.mx', 'co.uk'): never stripped down to.
+_SECOND_LEVEL = {"com", "co", "org", "net", "gov", "gob", "edu", "ac", "or", "ne"}
+
+
+def canonical_domain(url_or_domain: str | None) -> str | None:
+    """The company's domain for de-duplication: normalise_domain() minus language and
+    device subdomains. 'https://es.Viajes-Sol.es/x' -> 'viajes-sol.es';
+    'm.viajes.com.mx' -> 'viajes.com.mx'; 'es.com.mx' stays as it is."""
+    host = normalise_domain(url_or_domain)
+    if not host:
+        return None
+    labels = host.split(".")
+    while len(labels) > 2 and labels[0] in SITE_VARIANT_LABELS:
+        rest = labels[1:]
+        if len(rest) == 2 and rest[0] in _SECOND_LEVEL:
+            break
+        labels = rest
+    return ".".join(labels)
+
+
+def domain_variants(domain: str) -> list[str]:
+    """Stored domains that mean the same company (older rows may keep a 'es.' or 'm.' prefix)."""
+    c = canonical_domain(domain) or domain
+    return list(dict.fromkeys([c, *(f"{p}.{c}" for p in SITE_VARIANT_LABELS)]))
+
+
 def social_platform(url: str) -> str | None:
     host = normalise_domain(url) or ""
     for dom, platform in SOCIAL_DOMAINS.items():
@@ -67,16 +101,22 @@ def social_platform(url: str) -> str | None:
 
 def is_suppressed(conn: sqlite3.Connection, *, email: str | None = None,
                   domain: str | None = None, phone: str | None = None) -> bool:
-    checks = []
+    values: dict[str, set[str]] = {"email": set(), "domain": set(), "phone": set()}
+    hosts = [h for h in (email.split("@")[-1] if email else None, domain) if h]
     if email:
-        checks.append(("email", email.strip().lower()))
-        checks.append(("domain", normalise_domain(email.split("@")[-1]) or ""))
-    if domain:
-        checks.append(("domain", normalise_domain(domain) or domain))
+        values["email"].add(email.strip().lower())
+    for host in hosts:
+        values["domain"].add(normalise_domain(host) or host)
+        if canonical_domain(host):  # 'es.agency.com', 'm.agency.com' and 'agency.com' are one company
+            values["domain"].update(domain_variants(host))
     if phone:
-        checks.append(("phone", re.sub(r"[^\d+]", "", phone)))
-    return any(conn.execute("SELECT 1 FROM suppression WHERE kind=? AND value=?", c).fetchone()
-               for c in checks if c[1])
+        values["phone"].add(re.sub(r"[^\d+]", "", phone))
+    for kind, vals in values.items():
+        vals = sorted(v for v in vals if v)
+        if vals and conn.execute(f"SELECT 1 FROM suppression WHERE kind=? AND value IN ({','.join('?' * len(vals))})"
+                                 " LIMIT 1", (kind, *vals)).fetchone():
+            return True
+    return False
 
 
 def suppress(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None, *,
@@ -89,7 +129,8 @@ def suppress(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | 
         actor.require(Perm.SUPPRESSION_MANAGE)
     value = value.strip().lower()
     if kind == "domain":
-        value = normalise_domain(value) or value
+        # Suppressing 'es.agency.com' suppresses the whole company site (the safe direction).
+        value = canonical_domain(value) or value
 
     def _do() -> None:
         conn.execute("INSERT OR IGNORE INTO suppression (kind, value, reason, created_by, created_at)"
@@ -97,7 +138,9 @@ def suppress(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | 
         if kind == "email":
             rows = conn.execute("SELECT DISTINCT company_id FROM contacts WHERE email=?", (value,))
         elif kind == "domain":
-            rows = conn.execute("SELECT id AS company_id FROM companies WHERE domain=?", (value,))
+            variants = domain_variants(value)
+            rows = conn.execute("SELECT id AS company_id FROM companies WHERE domain IN"
+                                f" ({','.join('?' * len(variants))})", variants)
         else:
             rows = []
         for r in rows:
@@ -180,13 +223,15 @@ def create_company(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
     """Create a company, or return the existing one with the same domain.
     Returns (company_id, created). Refuses suppressed domains."""
     actor.require(Perm.LEADS_EDIT)
-    domain = normalise_domain(data.website)
+    domain = canonical_domain(data.website)
     if domain and is_suppressed(conn, domain=domain):
         raise LeadError(f"{domain} is on the do-not-contact list.")
 
     def _do() -> tuple[int, bool]:
         if domain:
-            row = conn.execute("SELECT id FROM companies WHERE domain=?", (domain,)).fetchone()
+            variants = domain_variants(domain)
+            row = conn.execute("SELECT id FROM companies WHERE domain IN"
+                               f" ({','.join('?' * len(variants))}) ORDER BY id LIMIT 1", variants).fetchone()
             if row:
                 return row["id"], False
         else:
@@ -257,15 +302,44 @@ def reassign(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
                   entity_type="company", entity_id=company_id, details={"to": user_id})
 
 
+# Leads that may change hands with their language: nobody has written to them yet,
+# so no email thread lives in the previous owner's mailbox.
+MOVABLE_STATUSES = ("new", "researching", "qualified")
+MOVABLE_DRAFT_STATUSES = ("draft", "changes_requested", "rejected")
+
+
 def set_language_owner(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
-                       language: str, user_id: int | None) -> None:
+                       language: str, user_id: int | None, *, move_open_work: bool = False) -> dict:
+    """Default seller for new leads in `language`. With move_open_work, that
+    language's leads nobody has contacted yet, and their drafts not yet submitted,
+    move to the new owner too (contacted leads stay: their email thread lives in
+    the previous seller's mailbox). Returns {"companies": n, "drafts": n}."""
     actor.require(Perm.SETTINGS_MANAGE)
+    moved = {"companies": 0, "drafts": 0}
     with transaction(conn):
+        if user_id is not None and not conn.execute(
+                "SELECT 1 FROM users WHERE id=? AND is_active=1", (user_id,)).fetchone():
+            raise LeadError("No such active user.")
         conn.execute("INSERT INTO language_owners (language_code, user_id) VALUES (?,?)"
                      " ON CONFLICT(language_code) DO UPDATE SET user_id=excluded.user_id",
                      (language, user_id))
+        if move_open_work and user_id is not None:
+            now = utcnow()
+            ph = ",".join("?" * len(MOVABLE_STATUSES))
+            moved["drafts"] = conn.execute(
+                f"UPDATE messages SET created_by=?, updated_at=? WHERE language_code=?"
+                f" AND status IN ({','.join('?' * len(MOVABLE_DRAFT_STATUSES))}) AND gmail_draft_id IS NULL"
+                f" AND company_id IN (SELECT id FROM companies WHERE preferred_language=? AND status IN ({ph}))"
+                " AND coalesce(created_by, -1) != ?",
+                (user_id, now, language, *MOVABLE_DRAFT_STATUSES, language, *MOVABLE_STATUSES, user_id)).rowcount
+            moved["companies"] = conn.execute(
+                f"UPDATE companies SET assigned_user_id=?, updated_at=? WHERE preferred_language=?"
+                f" AND status IN ({ph}) AND coalesce(assigned_user_id, -1) != ?",
+                (user_id, now, language, *MOVABLE_STATUSES, user_id)).rowcount
         audit.log(conn, "settings.language_owner", actor_user_id=actor.id,
-                  environment=settings.app_env, details={"language": language, "user_id": user_id})
+                  environment=settings.app_env,
+                  details={"language": language, "user_id": user_id, "moved": moved})
+    return moved
 
 
 def save_terminology(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, language: str,
@@ -491,3 +565,146 @@ def require_not_contactable_reason(conn: sqlite3.Connection, company_id: int,
 
 
 __all__ = ["LeadError", "PermissionDenied"]
+
+
+# --------------------------------------------------------------------------- email domain check
+
+MX_RECHECK_DAYS = 30
+
+
+def lookup_mx(domain: str) -> str:
+    """Does `domain` accept email? DNS only: its mail servers (MX), falling back to
+    its address record as the mail standard says (RFC 5321 5.1). Never connects to
+    a mail server and never sends anything. 'ok' | 'no_mail' | 'no_domain' | 'unknown'."""
+    try:
+        import dns.exception
+        import dns.resolver
+    except ImportError:  # dnspython not installed yet: pip install -r requirements.txt
+        return "unknown"
+    resolver = dns.resolver.Resolver()
+    resolver.lifetime = 6.0
+    try:
+        answers = resolver.resolve(domain, "MX")
+    except dns.resolver.NXDOMAIN:
+        return "no_domain"
+    except dns.resolver.NoAnswer:
+        for rtype in ("A", "AAAA"):
+            try:
+                resolver.resolve(domain, rtype)
+                return "ok"
+            except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+                continue
+            except Exception:
+                return "unknown"
+        return "no_mail"
+    except Exception:  # timeout, no nameservers, offline
+        return "unknown"
+    hosts = [str(a.exchange).rstrip(".") for a in answers]
+    return "ok" if any(hosts) else "no_mail"  # a single "." is a null MX (RFC 7505): no email
+
+
+def check_email_domains(conn: sqlite3.Connection, *, company_id: int | None = None,
+                        force: bool = False, lookup=None, limit: int = 300) -> dict[str, int]:
+    """Check the email domains of contacts never checked (or checked more than
+    MX_RECHECK_DAYS ago, or 'unknown' since yesterday). One lookup per domain."""
+    lookup = lookup or lookup_mx
+    sql = ("SELECT id, email FROM contacts WHERE email IS NOT NULL")
+    args: list = []
+    if company_id is not None:
+        sql += " AND company_id=?"
+        args.append(company_id)
+    if not force:
+        sql += (" AND (mx_status IS NULL OR mx_checked_at < strftime('%Y-%m-%dT%H:%M:%SZ','now',?)"
+                " OR (mx_status='unknown' AND mx_checked_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')))")
+        args.append(f"-{MX_RECHECK_DAYS} days")
+    rows = conn.execute(sql + " ORDER BY id LIMIT ?", (*args, limit)).fetchall()
+    seen: dict[str, str] = {}
+    counts = {"ok": 0, "no_mail": 0, "no_domain": 0, "unknown": 0}
+    for r in rows:
+        domain = r["email"].rsplit("@", 1)[-1].lower()
+        if domain not in seen:
+            seen[domain] = lookup(domain)
+        status = seen[domain]
+        counts[status] += 1
+        with transaction(conn):
+            conn.execute("UPDATE contacts SET mx_status=?, mx_checked_at=? WHERE id=?",
+                         (status, utcnow(), r["id"]))
+    return counts
+
+
+# --------------------------------------------------------------------------- export
+
+def _why_it_fits(score_json: str | None) -> str:
+    """The rule-based reasons behind the score, in words, for review and prioritising."""
+    try:
+        data = json.loads(score_json or "{}")
+    except ValueError:
+        return ""
+    if not data:
+        return "Not scored yet (run research)."
+    parts = [f"{k.replace('_', ' ')} +{v}" for k, v in sorted(
+        (data.get("breakdown") or {}).items(), key=lambda kv: -kv[1]) if v > 0]
+    failed = [k.replace("_", " ") for k, ok in (data.get("gates") or {}).items() if not ok]
+    head = f"Score {data.get('score')}/100 (qualifies at {data.get('threshold')})"
+    return head + (": " + ", ".join(parts) if parts else "") + \
+        (f". Failed: {', '.join(failed)}" if failed else "")
+
+
+EXPORT_COLUMNS = ("id", "company", "website", "country", "city", "language", "market", "type", "status",
+                  "score", "why_it_fits", "what_they_sell", "destinations_they_sell", "matched_products",
+                  "found_via", "evidence_urls", "email", "email_domain_check", "assigned_to",
+                  "lead_source", "first_contact_sent_at")
+
+
+def export_rows(conn: sqlite3.Connection, actor: CurrentUser) -> list[dict]:
+    """Every visible company with the reason it fits, for review outside the app.
+    Internal use only: OpenStreetMap-derived lists must not be published (ODbL)."""
+    extra, args = visible_companies_sql(actor)
+    companies = conn.execute(
+        "SELECT c.*, u.full_name AS assigned_to FROM companies c LEFT JOIN users u ON u.id=c.assigned_user_id"
+        " WHERE 1=1" + extra + " ORDER BY coalesce(c.score,-1) DESC, c.id", args).fetchall()
+    out = []
+    for c in companies:
+        research = conn.execute("SELECT summary, destinations_sold_json FROM company_research WHERE company_id=?"
+                                " ORDER BY id DESC LIMIT 1", (c["id"],)).fetchone()
+        sources = conn.execute("SELECT source, source_url, snippet, evidence_json FROM company_sources"
+                               " WHERE company_id=? ORDER BY id", (c["id"],)).fetchall()
+        urls: list[str] = []
+        for s in sources:
+            for u in [s["source_url"], *json.loads(s["evidence_json"] or "[]")]:
+                if u and u not in urls:
+                    urls.append(u)
+        products = conn.execute("SELECT p.title FROM product_matches m JOIN products p ON p.id=m.product_id"
+                                " WHERE m.company_id=? AND p.status='approved' ORDER BY m.score DESC LIMIT 3",
+                                (c["id"],)).fetchall()
+        contact = conn.execute("SELECT email, mx_status FROM contacts WHERE company_id=? AND email IS NOT NULL"
+                               " ORDER BY is_generic_address, id LIMIT 1", (c["id"],)).fetchone()
+        sent = conn.execute("SELECT min(sent_at) FROM messages WHERE company_id=? AND kind='first_contact'"
+                            " AND status='sent'", (c["id"],)).fetchone()[0]
+        out.append({
+            "id": c["id"], "company": c["name"], "website": c["website"], "country": c["country_iso2"],
+            "city": c["city"], "language": c["preferred_language"], "market": c["market_code"],
+            "type": c["company_type_code"], "status": c["status"], "score": c["score"],
+            "why_it_fits": _why_it_fits(c["score_json"]),
+            "what_they_sell": research["summary"] if research else "",
+            "destinations_they_sell": ", ".join(json.loads(research["destinations_sold_json"] or "[]")[:12])
+            if research else "",
+            "matched_products": "; ".join(p["title"] for p in products),
+            "found_via": " | ".join(dict.fromkeys(s["snippet"] for s in sources if s["snippet"])),
+            "evidence_urls": " ".join(urls[:8]),
+            "email": contact["email"] if contact else "",
+            "email_domain_check": (contact["mx_status"] or "not checked") if contact else "",
+            "assigned_to": c["assigned_to"] or "shared pool", "lead_source": c["lead_source"],
+            "first_contact_sent_at": sent or "",
+        })
+    return out
+
+
+def export_csv(rows: list[dict]) -> str:
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(EXPORT_COLUMNS), extrasaction="ignore")
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()

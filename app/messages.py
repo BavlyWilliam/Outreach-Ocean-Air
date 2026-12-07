@@ -1,14 +1,21 @@
 """Outbound messages: draft -> submit -> approve / reject / request changes ->
-execute -> record result. Email, WhatsApp Business and LinkedIn.
+create Gmail draft -> human sends in Gmail -> reconcile result.
+WhatsApp and LinkedIn are sent manually.
 
 Rules enforced here (not in the UI, not in AI prompts):
   * Every draft is checked by code: language, length, suppression, contact
-    channel, forbidden claims, and (for AI drafts) no prices or unapproved
-    products. Failing checks block submission and approval.
+    channel, forbidden claims, template leftovers ([NAME], {{first_name}}),
+    links to outside websites, an email domain that accepts no mail, and (for
+    AI drafts) no prices or unapproved products. Failing checks block
+    submission and approval.
+  * The "stop all outreach" switch (app/outreach_control.py) blocks every
+    path that puts a message in front of a prospect.
+  * A Gmail draft is created by the seller the company is assigned to, in
+    their own mailbox, so each language goes out from its own address.
   * Approval is tied to a hash of the exact content. Editing an approved or
     submitted message creates a new version and invalidates the approval.
-  * Execution re-checks approval hash, suppression and daily rate limit at
-    the moment of sending. In test mode every email goes to TEST_EMAIL_ADDRESS.
+  * Gmail draft creation re-checks the approval hash and suppression. In test
+    mode the draft is addressed to TEST_EMAIL_ADDRESS. The person sends it in Gmail.
   * WhatsApp and LinkedIn are sent by a person from their own app; the system
     gives the approved text (and a wa.me link) and records "sent" when told.
     WhatsApp first contact needs the contact's opt-in (WhatsApp Business policy).
@@ -19,21 +26,27 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from email.utils import make_msgid
 from typing import Literal
 from urllib.parse import quote as urlquote
 
-from . import audit, language as lang
+from . import audit, language as lang, outreach_control
 from .approvals import message_approval_refusal, message_hash
 from .auth import CurrentUser
 from .config import Settings
 from .db import transaction, utcnow
 from .leads import get_company, log_interaction, require_not_contactable_reason
-from .mail import MailError, MailProvider, OutgoingEmail, asset_path, render_email
-from .rbac import Perm, PermissionDenied
+from .mail import (FakeMailProvider, MailError, MailItem, MailProvider, OutgoingEmail,
+                   asset_path, render_email)
+from .rbac import Perm, PermissionDenied, role_permissions
 
 Channel = Literal["email", "whatsapp", "linkedin"]
 Kind = Literal["first_contact", "follow_up", "reply", "quote", "booking_confirmation", "other"]
 MAX_WORDS = {"email": 260, "whatsapp": 110, "linkedin": 140}
+# Leads found by search, not by a person: research must verify them before a first contact.
+AUTO_DISCOVERY_SOURCES = ("openstreetmap", "gemini_search", "google_places")
+# Links a message may carry without a warning: Ocean Air's own sites (plus the prospect's own).
+OWN_LINK_DOMAINS = ("oceanairtravels.com", "alkhayma.com")
 EDITABLE = ("draft", "submitted", "approved", "changes_requested", "rejected", "failed")
 
 
@@ -84,6 +97,21 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
     if lang.FORBIDDEN_CLAIMS_RE.search(f"{subject or ''} {body}"):
         add("claims", "error", "Mentions reviews, awards, availability, confirmations or partnerships. "
                                "These must never be claimed in outreach drafts.")
+    leftovers = lang.placeholders(f"{subject or ''}\n{body}")
+    if leftovers:
+        add("placeholder", "error", "Template text left in the message: " + ", ".join(leftovers[:5])
+            + ". Replace it with the real words.")
+    own = conn.execute("SELECT domain FROM companies WHERE id=?", (company_id,)).fetchone()
+    allowed = [*OWN_LINK_DOMAINS, *([own["domain"]] if own and own["domain"] else [])]
+    outside = [h for h in lang.link_hosts(f"{subject or ''}\n{body}")
+               if not any(h == d or h.endswith("." + d) for d in allowed)]
+    if outside:
+        if ai_generated:
+            add("outside_link", "error", "Links to other websites: " + ", ".join(outside[:5]) + ". AI drafts may "
+                                         "link only to Ocean Air's own sites. Remove the link.")
+        else:
+            add("outside_link", "warning", "Links to other websites: " + ", ".join(outside[:5]) + ". Check that "
+                                           "each one is right and needed.")
     if lang.HYPE_RE.search(f"{subject or ''} {body}"):
         add("hype", "warning", "Promotional claim (guarantee, exclusive, the best ...): keep to plain facts.")
     if language == "es" and lang.spanish_question_without_opening_mark(f"{subject or ''}\n{body}"):
@@ -102,11 +130,30 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
     reason = require_not_contactable_reason(conn, company_id, contact["email"] if contact else None)
     if reason:
         add("suppressed", "error", reason)
+    if kind == "first_contact":
+        # Discovery only finds candidates; research verifies them on their own website first.
+        comp = conn.execute("SELECT lead_source, research_status FROM companies WHERE id=?",
+                            (company_id,)).fetchone()
+        if comp and comp["lead_source"] in AUTO_DISCOVERY_SOURCES:
+            if comp["research_status"] == "failed":
+                add("research_failed", "warning", "Research could not read this company's website. "
+                                                  "Open it yourself and confirm it is a real, fitting business.")
+            elif comp["research_status"] != "done":
+                add("not_researched", "error", "This company was found by automatic discovery and has not "
+                                               "been researched yet. Run research (Companies page) first.")
     if channel == "email":
         if not contact or not contact["email"]:
             add("no_email", "error", "Choose a contact with an email address.")
-        elif contact["is_generic_address"]:
-            add("generic", "info", "Generic address (info@, ventas@ ...): fine for a first contact.")
+        else:
+            domain = contact["email"].rsplit("@", 1)[-1]
+            if contact["mx_status"] == "no_domain":
+                add("email_domain", "error", f"The domain {domain} does not exist, so this address cannot "
+                                             "receive email. Find another address.")
+            elif contact["mx_status"] == "no_mail":
+                add("email_domain", "error", f"The domain {domain} accepts no email (it has no mail server). "
+                                             "Find another address.")
+            if contact["is_generic_address"]:
+                add("generic", "info", "Generic address (info@, ventas@ ...): fine for a first contact.")
     if channel == "whatsapp":
         if not contact or not contact["phone_e164"]:
             add("no_phone", "error", "Choose a contact with a WhatsApp number (+country code).")
@@ -369,20 +416,33 @@ def _signature(conn, actor: CurrentUser) -> list[str]:
     return [row["full_name"], f"{row['job_title']} · OceanAir Travels", "Dubai, UAE"]
 
 
-def execute_email(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
-                  message_id: int, provider: MailProvider) -> str:
-    """Send an approved email. Returns the external message id."""
+def sender_refusal(conn: sqlite3.Connection, actor: CurrentUser, m) -> str | None:
+    """A prospect hears from the seller their company is assigned to, from that
+    seller's own mailbox (Italian from the Italian seller, Spanish from Amira).
+    None if `actor` may place this message in their Gmail."""
+    row = conn.execute("SELECT u.id, u.full_name, u.role_code, u.is_active FROM companies c"
+                       " JOIN users u ON u.id=c.assigned_user_id WHERE c.id=?", (m["company_id"],)).fetchone()
+    if not row or row["id"] == actor.id or not row["is_active"] \
+            or Perm.MESSAGES_SEND not in role_permissions(row["role_code"]):
+        return None
+    return (f"This company is assigned to {row['full_name']}, so the email goes out from their mailbox: "
+            f"{row['full_name']} creates the Gmail draft. To send it yourself, reassign the company first.")
+
+
+def create_gmail_draft(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                       message_id: int, provider: MailProvider) -> str:
+    """Create an approved email as a Gmail draft; never sends it from the app."""
     actor.require(Perm.MESSAGES_SEND)
+    outreach_control.require_running(conn)
     with transaction(conn):
         m = get(conn, message_id)
         if m["channel"] != "email":
-            raise MessageError("Use mark_sent_manually for WhatsApp and LinkedIn.")
-        refusal = _ready_to_execute(conn, settings, actor, m)
+            raise MessageError("Only email messages can be placed in Gmail Drafts.")
+        refusal = sender_refusal(conn, actor, m) or _ready_to_execute(conn, settings, actor, m)
         if refusal:
             raise MessageError(refusal)
-        if sent_today(conn, actor.id) >= settings.daily_email_limit:
-            raise MessageError(f"Daily limit of {settings.daily_email_limit} emails reached. "
-                               "Protects the sender reputation; try again tomorrow.")
+        if m["gmail_draft_id"]:
+            raise MessageError("A Gmail draft is already linked. Open that draft in Gmail.")
         contact = conn.execute("SELECT * FROM contacts WHERE id=?", (m["contact_id"],)).fetchone()
         real_to = contact["email"]
         if settings.outbound_mode == "test":
@@ -399,8 +459,116 @@ def execute_email(conn: sqlite3.Connection, settings: Settings, actor: CurrentUs
         thread = m["thread_id"]
         if not thread and m["follow_up_of"]:
             thread = get(conn, m["follow_up_of"])["thread_id"]
-        conn.execute("UPDATE messages SET status='sending', updated_at=? WHERE id=?", (utcnow(), message_id))
 
+    cids = [(f"asset{a['id']}@oceanair", a["alt_text"] or a["title"]) for a in assets]
+    text, html_doc = render_email(body=m["body"], signature_lines=_signature(conn, actor),
+                                  opt_out=lang.opt_out_line(m["language_code"]), asset_cids=cids,
+                                  website=settings.company_website)
+    rfc822_id = make_msgid(domain="oceanairtravels.com")
+    email = OutgoingEmail(to=to, subject=subject, text=text, html=html_doc,
+                          from_name=f"{actor.full_name} · OceanAir Travels",
+                          inline_images=[(cid, asset_path(a["file_path"])) for (cid, _), a in zip(cids, assets)],
+                          thread_id=thread, rfc822_message_id=rfc822_id,
+                          headers={"X-OceanAir-Local-Message-ID": str(message_id)})
+    try:
+        draft_id, thread_id = provider.create_draft(email)
+    except (MailError, OSError) as e:
+        with transaction(conn):
+            conn.execute("UPDATE messages SET send_error=?, updated_at=? WHERE id=?",
+                         (str(e)[:500], utcnow(), message_id))
+            log_interaction(conn, settings, actor, company_id=m["company_id"], channel="system",
+                            direction="internal", body=f"Gmail draft creation failed: {e}", message_id=message_id,
+                            in_transaction=True)
+            audit.log(conn, "message.gmail_draft_failed", actor_user_id=actor.id, environment=settings.app_env,
+                      entity_type="message", entity_id=message_id, details={"error": str(e)[:300]})
+        raise MessageError(f"Could not create Gmail draft: {e}") from None
+
+    now = utcnow()
+    with transaction(conn):
+        conn.execute("UPDATE messages SET gmail_draft_id=?, gmail_owner_user_id=?, rfc822_message_id=?,"
+                     " thread_id=?, send_error=NULL, updated_at=? WHERE id=?",
+                     (draft_id, actor.id, rfc822_id, thread_id, now, message_id))
+        audit.log(conn, "message.gmail_draft_created", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="message", entity_id=message_id,
+                  details={"draft_id": draft_id, "to": to, "mode": settings.outbound_mode})
+    return draft_id
+
+
+def confirm_gmail_sent(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                       message_id: int, provider: MailProvider) -> bool:
+    """Reconcile a draft after its owner sends it manually in Gmail."""
+    actor.require(Perm.MESSAGES_SEND)
+    m = get(conn, message_id)
+    if m["status"] != "approved" or not m["gmail_draft_id"] or not m["rfc822_message_id"]:
+        raise MessageError("Create the Gmail draft first.")
+    if m["gmail_owner_user_id"] != actor.id:
+        raise PermissionDenied("Only the user who created this Gmail draft can sync it.")
+    sent = provider.find_sent_by_message_id(m["rfc822_message_id"])
+    if sent is None:
+        return False
+    now = sent.sent_at or utcnow()
+    with transaction(conn):
+        conn.execute("UPDATE messages SET status='sent', sent_by=?, sent_at=?, sent_to=?, sent_from=?,"
+                     " external_id=?, thread_id=?, send_error=NULL, updated_at=? WHERE id=?",
+                     (actor.id, now, sent.to_address, sent.from_address, sent.external_id,
+                      sent.thread_id, utcnow(), message_id))
+        _event(conn, message_id, "executed", actor, m["version"], m["approved_hash"],
+               comment="User confirmed by matching the Gmail Sent copy.")
+        log_interaction(conn, settings, actor, company_id=m["company_id"], channel="email",
+                        direction="outbound", subject=sent.subject or m["subject"],
+                        body=sent.body or m["body"], contact_id=m["contact_id"],
+                        message_id=message_id, language=m["language_code"],
+                        external_id=sent.external_id, thread_id=sent.thread_id,
+                        from_address=sent.from_address,
+                        meta={"to": sent.to_address, "mode": settings.outbound_mode,
+                              "sent_manually_from_gmail": True}, in_transaction=True)
+        if m["kind"] == "first_contact":
+            schedule_follow_ups(conn, settings, message_id, now)
+        if m["follow_up_of"]:
+            conn.execute("UPDATE follow_ups SET status='done' WHERE draft_message_id=?", (message_id,))
+        conn.execute("UPDATE companies SET status='contacted', updated_at=? WHERE id=? AND status IN"
+                     " ('new','researching','qualified')", (now, m["company_id"]))
+        _after_send(conn, m)
+        audit.log(conn, "message.sent_from_gmail", actor_user_id=actor.id,
+                  environment=settings.app_env, entity_type="message", entity_id=message_id,
+                  details={"to": sent.to_address, "gmail_message_id": sent.external_id})
+    return True
+
+
+def gmail_draft_url(draft_id: str) -> str:
+    return f"https://mail.google.com/mail/u/0/#drafts/{draft_id}"
+
+
+def execute_email(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                  message_id: int, provider: MailProvider) -> str:
+    """Test-only in-memory sender retained for the existing service-level tests."""
+    if settings.app_env != "test" or not isinstance(provider, FakeMailProvider):
+        raise MessageError("Live email is no longer sent by Ocean Air. Create a Gmail draft instead.")
+    actor.require(Perm.MESSAGES_SEND)
+    outreach_control.require_running(conn)
+    with transaction(conn):
+        m = get(conn, message_id)
+        if m["channel"] != "email":
+            raise MessageError("Only email messages can be sent by this test helper.")
+        refusal = _ready_to_execute(conn, settings, actor, m)
+        if refusal:
+            raise MessageError(refusal)
+        if sent_today(conn, actor.id) >= settings.daily_email_limit:
+            raise MessageError(f"Daily limit of {settings.daily_email_limit} emails reached.")
+        contact = conn.execute("SELECT * FROM contacts WHERE id=?", (m["contact_id"],)).fetchone()
+        real_to = contact["email"]
+        if settings.outbound_mode == "test":
+            if not settings.test_email_address:
+                raise MessageError("Test mode: set TEST_EMAIL_ADDRESS in .env first.")
+            to, subject = settings.test_email_address, f"[TEST → {real_to}] {m['subject']}"
+        else:
+            to, subject = real_to, m["subject"]
+        assets = conn.execute("SELECT a.* FROM creative_assets a JOIN message_assets ma ON ma.asset_id=a.id"
+                              " WHERE ma.message_id=? ORDER BY a.id", (message_id,)).fetchall()
+        thread = m["thread_id"]
+        if not thread and m["follow_up_of"]:
+            thread = get(conn, m["follow_up_of"])["thread_id"]
+        conn.execute("UPDATE messages SET status='sending', updated_at=? WHERE id=?", (utcnow(), message_id))
     cids = [(f"asset{a['id']}@oceanair", a["alt_text"] or a["title"]) for a in assets]
     text, html_doc = render_email(body=m["body"], signature_lines=_signature(conn, actor),
                                   opt_out=lang.opt_out_line(m["language_code"]), asset_cids=cids,
@@ -415,27 +583,17 @@ def execute_email(conn: sqlite3.Connection, settings: Settings, actor: CurrentUs
         with transaction(conn):
             conn.execute("UPDATE messages SET status='failed', send_error=?, updated_at=? WHERE id=?",
                          (str(e)[:500], utcnow(), message_id))
-            _event(conn, message_id, "execution_failed", actor, m["version"], comment=str(e)[:300])
-            log_interaction(conn, settings, actor, company_id=m["company_id"], channel="system",
-                            direction="internal", body=f"Email failed: {e}", message_id=message_id,
-                            in_transaction=True)
-            audit.log(conn, "message.send_failed", actor_user_id=actor.id, environment=settings.app_env,
-                      entity_type="message", entity_id=message_id, details={"error": str(e)[:300]})
         raise MessageError(f"Sending failed: {e}") from None
-
     now = utcnow()
     with transaction(conn):
         conn.execute("UPDATE messages SET status='sent', sent_by=?, sent_at=?, sent_to=?, sent_from=?,"
                      " external_id=?, thread_id=?, send_error=NULL, updated_at=? WHERE id=?",
                      (actor.id, now, to, provider.address, external_id, thread_id, now, message_id))
-        _event(conn, message_id, "executed", actor, m["version"], m["approved_hash"],
-               comment=f"sent to {to}" + (" (test mode)" if to != real_to else ""))
         log_interaction(conn, settings, actor, company_id=m["company_id"], channel="email",
                         direction="outbound", subject=subject, body=m["body"],
                         contact_id=m["contact_id"], message_id=message_id,
                         language=m["language_code"], external_id=external_id, thread_id=thread_id,
-                        from_address=provider.address,
-                        meta={"to": to, "intended_to": real_to, "mode": settings.outbound_mode},
+                        from_address=provider.address, meta={"to": to, "mode": "test"},
                         in_transaction=True)
         if m["kind"] == "first_contact":
             schedule_follow_ups(conn, settings, message_id, now)
@@ -444,13 +602,11 @@ def execute_email(conn: sqlite3.Connection, settings: Settings, actor: CurrentUs
         conn.execute("UPDATE companies SET status='contacted', updated_at=? WHERE id=? AND status IN"
                      " ('new','researching','qualified')", (now, m["company_id"]))
         _after_send(conn, m)
-        audit.log(conn, "message.sent", actor_user_id=actor.id, environment=settings.app_env,
-                  entity_type="message", entity_id=message_id,
-                  details={"to": to, "mode": settings.outbound_mode})
     return external_id
 
 
 def whatsapp_link(conn: sqlite3.Connection, message_id: int) -> str:
+    outreach_control.require_running(conn)
     m = get(conn, message_id)
     c = conn.execute("SELECT phone_e164 FROM contacts WHERE id=?", (m["contact_id"],)).fetchone()
     if m["channel"] != "whatsapp" or not c or not c["phone_e164"]:

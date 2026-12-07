@@ -44,10 +44,10 @@ ui/ (Streamlit)  ─┐
                   ├─►  app/ services  ──►  SQLite  (one file per environment: dev, test, prod)
 app/cli.py ───────┘        │
                            ├─► Gemini (model chain: main for drafting, lite for routine jobs; every call in llm_calls)
-                           ├─► OpenStreetMap Overpass API (free discovery; ODbL, internal use)
-                           ├─► Google Places API (place id kept; other fields 30 days)
+                           ├─► OpenStreetMap Overpass API (free discovery; ODbL, internal use; cached 7 days)
+                           ├─► Google Places API (opt-in, billed; place id kept; other fields 30 days)
                            ├─► company websites (robots.txt, 1.5 s apart, https only)
-                           └─► Gmail API (send + read-only, per-user OAuth token in data/secrets/)
+                           └─► Gmail API (create drafts + read-only sync, per-user OAuth token in data/secrets/)
 ```
 
 **All rules live in Python services**, never in the UI or in AI prompts. The UI and CLI only call services; every service checks permissions and writes the audit log. Several rules are also database constraints (no approved message without an approver; no self-approved discount; max two follow-ups; append-only audit and approval logs).
@@ -59,16 +59,19 @@ app/cli.py ───────┘        │
 | `app/auth.py`, `app/security.py`, `app/rbac.py` | Users, one-time codes, sessions, permissions per role |
 | `app/audit.py` | Append-only audit log |
 | `app/catalogue.py`, `app/importers/` | Products, restaurants, menus, typed prices (public / reference / partner) |
-| `app/leads.py` | Companies, dedupe by domain, contacts, social links, suppression, language-based assignment, **interactions** |
+| `app/leads.py` | Companies, dedupe by domain, contacts, social links, suppression, language-based assignment (and moving a language's untouched work to a new owner), email-domain check (DNS only), CSV export with the reason each lead fits, **interactions** |
 | `app/language.py` | Language detection, opt-out lines, writing guidance, reply rules, commercial-term and claim detection |
-| `app/discovery.py` | OpenStreetMap (free), Gemini grounded search, Google Places, CSV import |
+| `app/discovery.py` | OpenStreetMap (free), Gemini grounded search, Google Places, CSV import: candidates with evidence; never reads candidate sites or sends |
+| `app/discovery_guard.py` + `config/discovery.yaml` | Quotas and costs: billed sources opt-in, daily/monthly limits, pacing, one search per source, pauses on 429/403, OSM cache, repeat guard; excluded domains |
 | `app/research.py` | Website research with verified evidence |
 | `app/scoring.py` + `config/scoring.yaml` | Deterministic score and gates |
 | `app/matching.py` | Approved products for this partner, with reasons |
 | `app/drafting.py` | AI or template drafts in the partner's language |
-| `app/messages.py`, `app/approvals.py` | Draft → submit → approve/reject/changes → execute → result; content hash; checks |
+| `app/messages.py`, `app/approvals.py` | Draft → submit → approve/reject/changes → execute → result; content hash; checks (incl. template leftovers, outside links, dead email domains); the assigned seller places the Gmail draft from their own mailbox |
+| `app/outreach_control.py` | The "stop all outreach" switch: anyone who can send stops it, only the owner resumes; every send path checks it |
+| `app/today.py`, `ui/today_page.py` | *Today*: what is waiting for each person and where to act |
 | `app/mail.py` | Gmail provider, fake provider, HTML email with inline banners |
-| `app/inbox.py` | Reply sync, rule-first classification, opt-outs, follow-up drafts |
+| `app/inbox.py` | Reply sync (each mailbox reads only the threads it sent), rule-first classification, opt-outs, follow-up drafts |
 | `app/pricing.py` | Quotations, discount requests and authority |
 | `app/deals.py` | Opportunities (bulk deals) and bookings |
 | `app/assets.py` | Creative asset registry and approval |
@@ -95,7 +98,7 @@ The System Owner is the technical administrator and has **no discount authority*
 * Access: `users`, `roles`, `access_tokens` (one-time codes, hashed), `sessions`, `audit_log`
 * Markets and languages: `languages`, `markets`, `countries` (country → market, never language), `language_owners`
 * Catalogue: `destinations`, `destination_regions`, `products`, `product_components`, `product_prices`, `restaurants`, `menu_categories`, `menu_items`
-* Leads: `companies` (country and preferred language are separate fields), `contacts`, `social_profiles`, `company_sources`, `discovery_runs`, `research_pages`, `company_research`, `product_matches`, `suppression`
+* Leads: `companies` (country and preferred language are separate fields), `contacts`, `social_profiles`, `company_sources` (every sighting: source URLs, reason, new or known), `discovery_runs`, `discovery_usage`, `discovery_pauses`, `discovery_cache`, `research_pages`, `company_research`, `product_matches`, `suppression`
 * Outreach: `messages`, `message_versions`, `message_assets`, `message_products`, `approval_events` (append-only), `interactions`, `follow_ups`, `message_templates`, `terminology`, `creative_assets`
 * Commercial: `opportunities`, `quotes`, `quote_lines`, `discount_requests`, `bookings`
 * AI: `llm_calls` (purpose, tokens, outcome; no secrets)
@@ -113,10 +116,11 @@ English is the internal language. Outreach languages: **Spanish, Italian, Englis
 | Social media | LinkedIn, Instagram, Facebook, TikTok, X are **never fetched** (`web.NEVER_FETCH`). Public profile links are recorded from search results or the company's own website and verified by a person. LinkedIn messages are sent by a person from their own account |
 | OpenStreetMap | Data © OpenStreetMap contributors under ODbL: used internally, credited in the app, the lead list is never published; Overpass queried politely with an identified user agent |
 | Google Places | Place ids kept; other Places fields expire after 30 days (`purge-places`). The company record comes from the company's own website |
-| Google Search grounding | Search suggestions are stored and shown with the results, as Google requires |
-| Websites | robots.txt respected, polite pacing, https only, identified user agent |
+| Google Search grounding | Opt-in and billed. Search suggestions are stored and shown with the results, as Google requires; grounded results are never cached. Google's terms restrict collecting grounded links into a database and crawling them: review before production use (docs/DISCOVERY.md) |
+| API quotas and costs | Billed discovery sources off by default; daily and monthly limits (monthly below Google's free allowance); one search per source at a time; 429/403 pause the source, never retried (`discovery_guard.py`) |
+| Websites | robots.txt respected (an unreadable robots.txt, 5xx or timeout, means not allowed), polite pacing, https only, identified user agent |
 | WhatsApp Business | First message only with the contact's recorded opt-in; sent by a person |
-| Email | Opt-out line in the partner's language on every email; opt-outs and bounces suppress immediately and permanently; daily send limit; one first contact per company; max two follow-ups |
+| Email | Opt-out line in the partner's language on every email; opt-outs and bounces suppress immediately and permanently; one first contact per company; max two follow-ups. Sending occurs manually in Gmail, so Gmail sending limits apply and the app cannot prevent a direct send. |
 | Personal data | Prefer published generic addresses; every address keeps its source URL; minimal data |
 | AI | Untrusted text wrapped and labelled; structured outputs validated; quotes verified; no prices, reviews, availability, partnerships or confirmations in AI drafts |
 
@@ -131,7 +135,7 @@ Email marketing law differs by country (Spain's LSSI, Italy's privacy code, GDPR
 | Sessions | Random, stored hashed, expire, re-checked each request; deactivation ends them at once |
 | Brute force | 5 failures lock the account for 15 minutes |
 | Secrets | `.env` and `data/secrets/` (OAuth tokens) are ignored by Git |
-| Least privilege | Gmail scopes: `gmail.send` + `gmail.readonly` only; Places and Gemini keys restricted to their APIs |
+| Least privilege | Gmail scopes: `gmail.compose` + `gmail.readonly`; the app creates drafts and the person sends in Gmail |
 | Environments | `dev`, `test`, `prod` use separate databases; live sending only in `prod` |
 | Audit | `audit_log` and `approval_events` refuse UPDATE and DELETE |
 | Backups | `python -m app.cli backup` (online, keeps 30); schedule daily in production |

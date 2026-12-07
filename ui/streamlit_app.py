@@ -12,11 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd  # installed with streamlit
 import streamlit as st
 
-from app import audit, auth
+from app import audit, auth, outreach_control
 from app.config import ConfigError, get_settings
 from app.db import connect, migrate
 from app.rbac import Perm
-from ui import admin_page, catalogue_page, commercial_page, leads_page, outreach_page
+from ui import admin_page, catalogue_page, commercial_page, leads_page, outreach_page, today_page
 
 st.set_page_config(page_title="Ocean Air B2B", page_icon="🌍", layout="wide")
 
@@ -90,25 +90,32 @@ def login_page() -> None:
 
 
 def _remember_code(email: str, t: auth.IssuedToken) -> None:
-    """Keep the new code for one redraw so the tables refresh and the code still shows."""
+    """Keep the new code on screen (top of the page) until the owner says it is copied.
+    Only its fingerprint is stored, so once hidden it can't be shown again."""
     st.session_state["new_code"] = (email, t)
     st.rerun()
 
 
 def _show_code(email: str, t: auth.IssuedToken) -> None:
-    st.success(f"One-time code for {email}. Copy it now: it is shown only once. "
-               f"Valid until {t.expires_at} UTC.")
+    st.toast(f"One-time code for {email} is ready at the top of this page.")
+    st.success(f"One-time code for {email}. Copy it now: once you hide it, it can't be shown again "
+               f"(issue a new one instead). Valid until {t.expires_at} UTC.")
     st.code(t.plaintext)
-    st.caption("Send it privately. They open the app, choose 'First time or reset password', "
-               "and enter their email, this code and a password of their choice.")
+    st.caption("The app does not email it. Send it privately. They open the app, choose 'First time or reset "
+               "password', and enter their email, this code and a password of their choice.")
+    if st.button("I've copied it, hide the code"):
+        st.session_state.pop("new_code", None)
+        st.rerun()
 
 
 def users_and_access(user: auth.CurrentUser) -> None:
     st.header("Users and access")
+    if msg := st.session_state.pop("flash", None):
+        st.success(msg)
     if "new_code" in st.session_state:
-        _show_code(*st.session_state.pop("new_code"))
+        _show_code(*st.session_state["new_code"])
     users = conn.execute(
-        "SELECT id, email, full_name, role_code, is_active,"
+        "SELECT id, email, full_name, job_title, role_code, is_active,"
         " CASE WHEN password_hash = '!' THEN 'waiting for activation' ELSE 'active login' END"
         " AS login_status, created_at FROM users ORDER BY id").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in users]), hide_index=True)
@@ -127,6 +134,29 @@ def users_and_access(user: auth.CurrentUser) -> None:
                     st.error(str(e))
                 else:
                     _remember_code(email, t)
+
+    with st.expander("Edit a user (name and job title in the email signature, role)"):
+        target = st.selectbox("User", [u["email"] for u in users], key="edit_user")
+        row = next(u for u in users if u["email"] == target)
+        with st.form("edit_user_form"):
+            name = st.text_input("Full name", value=row["full_name"])
+            title = st.text_input("Job title", value=row["job_title"] or "")
+            roles = ["sales_manager", "vp", "sales_agent", "viewer"]
+            role = None if row["role_code"] == "owner" else st.selectbox(
+                "Role", roles, index=roles.index(row["role_code"]) if row["role_code"] in roles else 0,
+                help="sales_agent: drafts and sends their own approved emails, cannot approve. "
+                     "sales_manager: also approves first-contact emails in their own language and discounts up to 15%.")
+            st.caption("Emails are signed: name · job title · OceanAir Travels · Dubai, UAE.")
+            if st.form_submit_button("Save"):
+                try:
+                    auth.update_profile(conn, settings, user, row["id"], full_name=name, job_title=title)
+                    if role and role != row["role_code"]:
+                        auth.change_role(conn, settings, user, row["id"], role)
+                except Exception as e:  # show validation errors to the owner
+                    st.error(str(e))
+                else:
+                    st.session_state["flash"] = "Saved."
+                    st.rerun()
 
     if others:
         with st.expander("New code (invitation or forgotten password)"):
@@ -166,6 +196,7 @@ def audit_page() -> None:
 
 PAGES = [
     # (label, permission needed, renderer)
+    ("Today", None, lambda u: today_page.render(conn, settings, u)),
     ("Dashboard", None, lambda u: admin_page.dashboard(conn, settings, u)),
     ("Lead discovery", Perm.DISCOVERY_RUN, lambda u: leads_page.discovery_page(conn, settings, u)),
     ("Companies", Perm.LEADS_VIEW, lambda u: leads_page.companies_page(conn, settings, u)),
@@ -187,6 +218,8 @@ def main() -> None:
         return
     st.sidebar.write(f"**{user.full_name}**  \n{user.email}  \nRole: {user.role_code}")
     st.sidebar.caption(f"Environment: {settings.app_env} · sending: {settings.outbound_mode}")
+    if outreach_control.status(conn):
+        st.sidebar.error("All outreach is stopped (see Today).")
     allowed = [(label, render) for label, perm, render in PAGES if perm is None or user.can(perm)]
     label = st.sidebar.radio("Go to", [p[0] for p in allowed])
     if st.sidebar.button("Log out"):

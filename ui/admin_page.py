@@ -81,13 +81,17 @@ def assets_page(conn, settings, user) -> None:
 def settings_page(conn, settings, user) -> None:
     st.header("Settings")
     flash()
-    t_lang, t_terms, t_supp = st.tabs(["Language owners", "Approved terminology", "Do-not-contact list"])
+    t_lang, t_terms, t_supp, t_stop = st.tabs(["Language owners", "Approved terminology", "Do-not-contact list",
+                                               "Stop all outreach"])
     with t_lang:
         st.caption("Who gets new leads by default, by the prospect's preferred language. Empty = shared pool "
-                   "(the seller with the fewest open leads). A sales manager can approve first-contact emails "
-                   "only in the languages listed here for them.")
+                   "(the seller with the fewest open leads). Each seller's emails go out from their own Gmail. "
+                   "A sales manager can approve first-contact emails only in the languages listed here for them.")
         people = users(conn)
         rows = conn.execute("SELECT * FROM language_owners").fetchall()
+        move = st.checkbox("When saving, also move that language's companies nobody has written to yet, and their "
+                           "drafts not yet submitted, to the new owner", value=True,
+                           disabled=not user.can(Perm.SETTINGS_MANAGE))
         for r in rows:
             c1, c2, c3 = st.columns([1, 2, 1])
             c1.write(LANG_NAMES.get(r["language_code"], r["language_code"]))
@@ -95,7 +99,12 @@ def settings_page(conn, settings, user) -> None:
             pick = c2.selectbox("Owner", opts, index=opts.index(r["user_id"]) if r["user_id"] in opts else 0,
                                 format_func=lambda u: people.get(u, "Shared pool"), key=f"lo{r['language_code']}")
             if user.can(Perm.SETTINGS_MANAGE) and c3.button("Save", key=f"los{r['language_code']}"):
-                run_action(lambda: leads.set_language_owner(conn, settings, user, r["language_code"], pick), "Saved.")
+                moved = run_action(lambda: leads.set_language_owner(conn, settings, user, r["language_code"], pick,
+                                                                    move_open_work=move), rerun=False)
+                if moved is not None:
+                    st.session_state["flash"] = (f"Saved. Moved {moved['companies']} companies and "
+                                                 f"{moved['drafts']} drafts." if move else "Saved.")
+                    st.rerun()
     with t_terms:
         table(conn.execute("SELECT language_code, term_en, approved_term, note FROM terminology ORDER BY"
                            " language_code, term_en").fetchall())
@@ -117,3 +126,6 @@ def settings_page(conn, settings, user) -> None:
                 if st.form_submit_button("Add to do-not-contact list"):
                     run_action(lambda: leads.suppress(conn, settings, user, kind=kind, value=value, reason="manual"),
                                "Added.")
+    with t_stop:
+        from ui.today_page import stop_switch
+        stop_switch(conn, settings, user)

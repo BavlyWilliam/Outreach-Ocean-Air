@@ -20,7 +20,7 @@ b2b.oceanairtravels.com {
 ## Steps
 
 1. Push the repository to a **private** GitHub repo (`.env`, `data/`, `backups/`, `assets/source/`, `assets/design/` are ignored).
-2. On the server: clone, `python -m venv .venv`, `pip install -r requirements.txt`, create `.env` from `.env.example`.
+2. On the server: clone, `python -m venv .venv`, `pip install -r requirements.txt`, copy your `.env` to the server over SSH (never through GitHub: it is ignored there), then set `APP_ENV=prod` and replace `TOKEN_PEPPER` with a new one from `python -m app.cli new-secret`.
 3. `python -m app.cli init-db`, `python -m app.cli create-owner`, `python -m app.cli register-assets`.
 4. Copy the catalogue data in: `python -m app.cli import-file catalogue_data/morocco_collection_2026_27.json`, `... al_khayma_heritage_dubai.json`, `python -m app.cli import-website`.
 5. Add Amira: *Users and access → Add a user* (role sales_manager) → send her the one-time code privately → she sets her own password.

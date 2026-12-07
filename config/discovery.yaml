@@ -1,0 +1,70 @@
+# Lead discovery: websites that are never a partner's own website.
+# A search result on one of these is skipped (counted as "skipped" on the run).
+# Add to these lists here; the built-in list in app/discovery.py always applies too.
+
+# Exact domains (subdomains included): 'booking.com' also skips 'secure.booking.com'.
+excluded_domains:
+  # Online travel agencies and marketplaces
+  - booking.com
+  - expedia.com
+  - viator.com
+  - getyourguide.com
+  - civitatis.com
+  - klook.com
+  - musement.com
+  - edreams.com
+  - lastminute.com
+  - logitravel.com
+  - destinia.com
+  - rumbo.es
+  - atrapalo.com
+  - agoda.com
+  - hotels.com
+  - trip.com
+  - airbnb.com
+  - kayak.com
+  - trivago.com
+  - skyscanner.net
+  - volagratis.com
+  # Review sites, guides, directories, news
+  - tripadvisor.com
+  - lonelyplanet.com
+  - minube.com
+  - yelp.com
+  - foursquare.com
+  - wikipedia.org
+  - wikivoyage.org
+  - paginasamarillas.es
+  - paginegialle.it
+  - yellowpages.ae
+  - europages.com
+  - kompass.com
+  - infobel.com
+  - cylex.es
+  - cylex.it
+  # Link-in-bio and short links (not a company website)
+  - linktr.ee
+  - wa.me
+  - bit.ly
+  - google.com
+  - goo.gl
+
+# Brand names on many country domains: 'tripadvisor' skips tripadvisor.es, tripadvisor.it,
+# tripadvisor.com.mx ... The brand must be the whole first label of the domain.
+excluded_brands:
+  - tripadvisor
+  - booking
+  - expedia
+  - viator
+  - getyourguide
+  - civitatis
+  - trivago
+  - kayak
+  - edreams
+  - lastminute
+  - logitravel
+  - skyscanner
+  - airbnb
+  - yelp
+  - wikipedia
+  - google

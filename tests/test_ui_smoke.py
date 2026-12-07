@@ -1,4 +1,4 @@
-"""Every page of the Streamlit app renders for the owner and for Amira without errors."""
+"""Every page of the Streamlit app renders for the owner, Amira and an Italian sales agent without errors."""
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,9 @@ def app_env(tmp_path, monkeypatch):
     owner = auth.create_owner(c, s, email="owner@example.com", full_name="Owner", password="OwnerPassw0rd!")
     _, tok = auth.create_user(c, s, owner, email="amira@example.com", full_name="Amira", role_code="sales_manager")
     auth.redeem_token(c, s, email="amira@example.com", code=tok.plaintext, new_password="AmiraPassw0rd!")
+    _, tok = auth.create_user(c, s, owner, email="seller.it@example.com", full_name="Italian Seller",
+                              role_code="sales_agent")
+    auth.redeem_token(c, s, email="seller.it@example.com", code=tok.plaintext, new_password="ItalianSell3r!")
     cid, _ = leads.create_company(c, s, owner, CompanyIn(name="Viajes Sol", website="https://viajessol.es",
                                                          country_iso2="ES", preferred_language="es"))
     leads.add_contact(c, s, owner, cid, ContactIn(email="info@viajessol.es"))
@@ -53,3 +56,11 @@ def test_every_page_renders_for_owner_and_amira(app_env):
     amira_pages = _pages_for(s, c, "amira@example.com", "AmiraPassw0rd!")
     assert "Users and access" in owner_pages and "Users and access" not in amira_pages
     assert {"Lead discovery", "Companies", "Outreach", "Deals and quotations"} <= set(amira_pages)
+    assert owner_pages[0] == "Today"
+    # With all outreach stopped, every page still renders, for a sales agent too.
+    from app import outreach_control
+    outreach_control.stop(c, s, auth.current_user(c, s, auth.login(c, s, email="owner@example.com",
+                                                                   password="OwnerPassw0rd!")), "Smoke test")
+    agent_pages = _pages_for(s, c, "seller.it@example.com", "ItalianSell3r!")
+    assert "Today" in agent_pages and "Users and access" not in agent_pages
+    _pages_for(s, c, "owner@example.com", "OwnerPassw0rd!")

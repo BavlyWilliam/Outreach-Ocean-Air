@@ -177,6 +177,25 @@ def change_role(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser
                   details={"from": old["role_code"], "to": role_code})
 
 
+def update_profile(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                   user_id: int, *, full_name: str, job_title: str) -> None:
+    """Name and job title: they appear in the signature of every email the user
+    places in Gmail. Owner only (the owner may also edit their own)."""
+    actor.require(Perm.USERS_MANAGE)
+    full_name, job_title = full_name.strip(), job_title.strip()
+    if len(full_name) < 2:
+        raise ValueError("Enter the full name as it should appear in the email signature.")
+    with transaction(conn):
+        old = conn.execute("SELECT full_name, job_title FROM users WHERE id=?", (user_id,)).fetchone()
+        if not old:
+            raise ValueError("No such user.")
+        conn.execute("UPDATE users SET full_name=?, job_title=?, updated_at=? WHERE id=?",
+                     (full_name, job_title, utcnow(), user_id))
+        audit.log(conn, "user.profile_changed", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="user", entity_id=user_id,
+                  details={"from": [old["full_name"], old["job_title"]], "to": [full_name, job_title]})
+
+
 def set_active(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
                user_id: int, active: bool) -> None:
     """Deactivating removes access immediately: open sessions end now."""

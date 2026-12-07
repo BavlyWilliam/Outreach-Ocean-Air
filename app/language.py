@@ -81,6 +81,33 @@ HYPE_RE = re.compile(
     r"indimenticabil[ei]|m[aá]xima calidad|massima qualit[aà]|highest quality)\b", re.IGNORECASE)
 
 
+# Template leftovers that must never reach a prospect: [NAME], {{first_name}},
+# {company}, <COMPANY>, XXX, TODO, TBD, lorem ipsum.
+PLACEHOLDER_RE = re.compile(
+    r"\[[^\]\n]{1,40}\]|\{\{[^}\n]{1,40}\}\}|\{[a-z_]{2,30}\}|<[A-Z][A-Z _]{1,30}>|"
+    r"\bX{3,}\b|\bTODO\b|\bTBD\b|(?i:lorem ipsum)")
+
+# Web links in a message ("https://..." or "www...").
+URL_RE = re.compile(r"\b(?:https?://|www\.)[^\s<>()\"'\]]+", re.IGNORECASE)
+
+
+def placeholders(text: str) -> list[str]:
+    return list(dict.fromkeys(m.group(0) for m in PLACEHOLDER_RE.finditer(text or "")))
+
+
+def link_hosts(text: str) -> list[str]:
+    """Host names of every link in the text, lower case, without 'www.'."""
+    from urllib.parse import urlparse
+    hosts = []
+    for m in URL_RE.finditer(text or ""):
+        url = m.group(0).rstrip(".,;:!?")
+        host = (urlparse(url if "://" in url else "http://" + url).hostname or "").lower()
+        host = host[4:] if host.startswith("www.") else host
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
 def spanish_question_without_opening_mark(text: str) -> bool:
     """A Spanish question that ends with '?' but never opens with '¿'."""
     return any("¿" not in q for q in re.findall(r"[^.!?\n]*\?", text))

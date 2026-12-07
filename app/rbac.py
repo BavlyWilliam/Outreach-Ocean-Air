@@ -8,6 +8,10 @@ Business authority (decided by the System Owner, 2026-12-01):
   * Outbound messages: the owner approves everything. A sales manager may
     approve first-contact emails in the languages they own (Amira: Spanish)
     when they contain no prices or commercial terms (app/approvals.py).
+  * Executing an approved message (messages.send: placing it in Gmail Drafts,
+    or recording a WhatsApp/LinkedIn send) is done by the seller the company is
+    assigned to, from their own mailbox. Sales agents have it too (2026-12-06),
+    so an Italian seller account can send its own approved Italian emails.
   * Discounts: up to and including 15% by the Operational Manager (Amira,
     role sales_manager), above 15% by the VP. The System Owner is the
     technical administrator and has NO discount authority. Nobody approves
@@ -63,7 +67,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[Perm]] = {
     }),
     "sales_agent": frozenset({
         Perm.LEADS_VIEW, Perm.LEADS_EDIT, Perm.DRAFTS_CREATE, Perm.QUOTES_CREATE,
-        Perm.INTERACTIONS_LOG, Perm.CATALOGUE_VIEW,
+        Perm.INTERACTIONS_LOG, Perm.CATALOGUE_VIEW, Perm.MESSAGES_SEND,
     }),
     "viewer": frozenset({Perm.LEADS_VIEW, Perm.REPORTS_VIEW, Perm.CATALOGUE_VIEW}),
 }

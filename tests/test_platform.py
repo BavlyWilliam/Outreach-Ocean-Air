@@ -9,7 +9,7 @@ import pytest
 
 from app import (assets as assets_mod, auth, backup, catalogue, deals, discovery, drafting, inbox, leads,
                  matching, messages, pricing, reports, research, scoring)
-from app.config import ConfigError, load_settings
+from app.config import ConfigError, DiscoverySettings, load_settings
 from app.language import classify_reply_by_rules, detect
 from app.leads import CompanyIn, ContactIn
 from app.mail import FakeMailProvider
@@ -22,6 +22,14 @@ from app.web import FetchError, PoliteFetcher
 @pytest.fixture
 def s(settings):
     return settings.model_copy(update={"test_email_address": "tester@example.com", "outbound_mode": "test"})
+
+
+@pytest.fixture
+def sd(s):
+    """Billed discovery sources switched on, with fake keys (every provider in these tests is a fake)."""
+    return s.model_copy(update={"gemini_api_key": "test-key", "google_places_api_key": "test-key",
+                                "discovery": DiscoverySettings(gemini_search_enabled=True, places_enabled=True,
+                                                               min_interval_seconds=0)})
 
 
 @pytest.fixture
@@ -129,7 +137,8 @@ GROUNDED = {"companies": [
 ]}
 
 
-def test_gemini_discovery_stores_verified_candidates_only(conn, s, team):
+def test_gemini_discovery_stores_verified_candidates_only(conn, sd, team):
+    s = sd
     owner, amira = team
     model = lambda system, prompt: ("```json\n" + json.dumps(GROUNDED) + "\n```", {},
                                     {"searchEntryPoint": {"renderedContent": "<div>suggestions</div>"}})
@@ -143,13 +152,17 @@ def test_gemini_discovery_stores_verified_candidates_only(conn, s, team):
     assert c["assigned_user_id"] == amira.id and c["language_source"] == "detected"
     social = {r["platform"]: r for r in conn.execute("SELECT * FROM social_profiles")}
     assert set(social) == {"instagram", "linkedin"} and not social["instagram"]["verified"]
-    # running the same search again adds nothing new
+    # the same billed search again is refused (its candidates are saved); forced, it adds nothing new
+    with pytest.raises(discovery.SourceNotReady, match="same Google Search via Gemini search ran"):
+        discovery.run_gemini_search(conn, s, amira, model, company_type="tour_operator", location="Madrid",
+                                    language="es")
     discovery.run_gemini_search(conn, s, amira, model, company_type="tour_operator", location="Madrid",
-                                language="es")
+                                language="es", force=True)
     assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 1
 
 
-def test_places_discovery_keeps_place_id_and_expires_other_fields(conn, s, team):
+def test_places_discovery_keeps_place_id_and_expires_other_fields(conn, sd, team):
+    s = sd
     owner, _ = team
     places = [{"id": "ChIJ1", "displayName": {"text": "Viaggi Milano"}, "websiteUri": "https://viaggimilano.it",
                "internationalPhoneNumber": "+39 02 1234 5678", "formattedAddress": "Via Roma 1, Milano",
@@ -169,17 +182,18 @@ OSM = [
                                        "website": "https://www.viajesarenas.es/", "email": "info@viajesarenas.es",
                                        "phone": "+34 91 000 00 00", "addr:city": "Madrid", "addr:country": "ES",
                                        "contact:instagram": "https://instagram.com/viajesarenas"}},
-    {"type": "way", "id": 2, "tags": {"office": "travel_agent", "name": "Destinia",
-                                      "website": "https://destinia.com"}},          # duplicate below
-    {"type": "node", "id": 3, "tags": {"office": "travel_agent", "name": "Destinia 2",
-                                       "website": "https://www.destinia.com/"}},
+    {"type": "way", "id": 2, "tags": {"office": "travel_agent", "name": "Viajes Luna",
+                                      "website": "https://viajesluna.es"}},          # duplicate below
+    {"type": "node", "id": 3, "tags": {"office": "travel_agent", "name": "Viajes Luna 2",
+                                       "website": "https://www.viajesluna.es/"}},
     {"type": "node", "id": 4, "tags": {"shop": "travel_agency", "name": "Madrid NM", "addr:country": "US",
                                        "website": "https://madrid-nm.example"}},   # another Madrid
     {"type": "node", "id": 5, "tags": {"shop": "travel_agency", "name": "No website"}},
 ]
 
 
-def test_openstreetmap_discovery_is_free_and_filtered(conn, s, team):
+def test_openstreetmap_discovery_is_free_and_filtered(conn, sd, team):
+    s = sd
     owner, amira = team
     queries = []
     run_id = discovery.run_osm_search(conn, s, amira, lambda q: queries.append(q) or OSM,
@@ -219,7 +233,7 @@ def test_overpass_retries_then_uses_a_mirror(monkeypatch):
     run = discovery.overpass_client(endpoints=["https://main.example/api", "https://mirror.example/api"],
                                     sleep=lambda s: None)
     assert run("q") == [{"id": 1}]
-    assert hits == ["https://main.example/api"] * 3 + ["https://mirror.example/api"]
+    assert hits == ["https://main.example/api"] * 2 + ["https://mirror.example/api"]   # one retry, then mirror
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: (_ for _ in ()).throw(
         urllib.error.HTTPError(req.full_url, 504, "x", {}, io.BytesIO(b""))))
     with pytest.raises(discovery.DiscoveryError, match="busy"):

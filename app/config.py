@@ -33,6 +33,52 @@ class ConfigError(RuntimeError):
     """Raised when the configuration is unsafe or incomplete."""
 
 
+class DiscoverySettings(BaseModel):
+    """Lead discovery: result sizes, pacing, caching and spending limits.
+
+    Billed sources (Google Search grounding via Gemini, Google Places) are OFF
+    until switched on here, and their monthly limits default to below Google's
+    free monthly allowance. Raising a monthly limit above that allowance is the
+    explicit decision to allow paid usage."""
+    max_results: int = Field(default=20, ge=3, le=60)          # ceiling per search, any source
+    repeat_days: int = Field(default=7, ge=0, le=90)           # identical billed search refused within N days
+    osm_cache_days: int = Field(default=7, ge=0, le=30)        # identical OpenStreetMap query answered from cache
+    min_interval_seconds: int = Field(default=15, ge=0, le=600)  # pause between requests to the same source
+    osm_daily_limit: int = Field(default=40, ge=0, le=1000)
+    gemini_search_enabled: bool = False
+    gemini_daily_limit: int = Field(default=10, ge=0, le=500)            # grounded prompts per UTC day
+    gemini_monthly_query_limit: int = Field(default=4000, ge=0, le=1_000_000)  # Google searches per month
+    places_enabled: bool = False
+    places_daily_limit: int = Field(default=20, ge=0, le=1000)           # Text Search requests per UTC day
+    places_monthly_limit: int = Field(default=900, ge=0, le=1_000_000)   # Text Search requests per month
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    v = os.getenv(name)
+    return default if v is None or not v.strip() else v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    v = os.getenv(name)
+    return int(v) if v and v.strip() else default
+
+
+def load_discovery_settings() -> DiscoverySettings:
+    return DiscoverySettings(
+        max_results=_env_int("DISCOVERY_MAX_RESULTS", 20),
+        repeat_days=_env_int("DISCOVERY_REPEAT_DAYS", 7),
+        osm_cache_days=_env_int("DISCOVERY_OSM_CACHE_DAYS", 7),
+        min_interval_seconds=_env_int("DISCOVERY_MIN_INTERVAL_SECONDS", 15),
+        osm_daily_limit=_env_int("DISCOVERY_OSM_DAILY_LIMIT", 40),
+        gemini_search_enabled=_env_bool("DISCOVERY_GEMINI_SEARCH_ENABLED"),
+        gemini_daily_limit=_env_int("DISCOVERY_GEMINI_DAILY_LIMIT", 10),
+        gemini_monthly_query_limit=_env_int("DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT", 4000),
+        places_enabled=_env_bool("DISCOVERY_PLACES_ENABLED"),
+        places_daily_limit=_env_int("DISCOVERY_PLACES_DAILY_LIMIT", 20),
+        places_monthly_limit=_env_int("DISCOVERY_PLACES_MONTHLY_LIMIT", 900),
+    )
+
+
 class Settings(BaseModel):
     app_env: Environment = "dev"
     database_path: Path
@@ -51,6 +97,7 @@ class Settings(BaseModel):
     company_website: str = "https://oceanairtravels.com"
     session_ttl_minutes: int = Field(default=480, ge=5, le=24 * 60)
     token_default_ttl_days: int = Field(default=7, ge=1, le=30)
+    discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
 
     @field_validator("token_pepper")
     @classmethod
@@ -111,6 +158,8 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
     }
     values.update(overrides)
     try:
+        if "discovery" not in values:
+            values["discovery"] = load_discovery_settings()
         return Settings(**values)
     except ValueError as exc:  # pydantic ValidationError is a ValueError
         raise ConfigError(str(exc)) from exc

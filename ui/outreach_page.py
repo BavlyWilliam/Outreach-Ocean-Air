@@ -5,7 +5,7 @@ import json
 
 import streamlit as st
 
-from app import inbox, language, messages
+from app import inbox, language, messages, outreach_control
 from app.config import PROJECT_ROOT
 from app.mail import gmail_token_path
 from app.rbac import Perm
@@ -113,23 +113,50 @@ def drafts(conn, settings, user) -> None:
 
 
 def outbox(conn, settings, user) -> None:
-    rows = conn.execute("SELECT m.*, c.name AS company FROM messages m JOIN companies c ON c.id=m.company_id"
-                        " WHERE m.status IN ('approved','failed') ORDER BY m.approved_at").fetchall()
+    mine = " AND c.assigned_user_id=?" if user.role_code == "sales_agent" else ""
+    rows = conn.execute("SELECT m.*, c.name AS company, u.full_name AS seller FROM messages m"
+                        " JOIN companies c ON c.id=m.company_id LEFT JOIN users u ON u.id=c.assigned_user_id"
+                        " WHERE m.status IN ('approved','failed')" + mine + " ORDER BY m.approved_at",
+                        (user.id,) if mine else ()).fetchall()
     if not rows:
         st.info("No approved messages waiting to be sent.")
         return
-    st.caption(f"Sent by you today: {messages.sent_today(conn, user.id)} of {settings.daily_email_limit}.")
+    paused = outreach_control.status(conn)
+    if paused:
+        st.error(f"All outreach is stopped ({paused['reason']}). Nothing can be placed in Gmail until the "
+                 "System Owner resumes it (Settings → Stop all outreach).")
+    st.caption(f"Recorded by Ocean Air today: {messages.sent_today(conn, user.id)} of "
+               f"{settings.daily_email_limit}. Gmail sends are manual and cannot be blocked by this app.")
     for m in rows:
-        with st.expander(f"#{m['id']} · {m['company']} · {m['channel']} · {m['status']}"):
+        with st.expander(f"#{m['id']} · {m['company']} · {m['channel']} · {m['status']}"
+                         f" · seller: {m['seller'] or 'shared pool'}"):
             _preview(conn, m)
             if m["send_error"]:
                 st.error(m["send_error"])
             if not user.can(Perm.MESSAGES_SEND):
                 continue
+            other = messages.sender_refusal(conn, user, m)
+            if other:
+                st.info(other)
+                continue
             if m["channel"] == "email":
-                if st.button("Send now", key=f"send{m['id']}"):
-                    run_action(lambda: messages.execute_email(conn, settings, user, m["id"],
-                                                              mail_provider(settings, user.id)), "Sent.")
+                if m["gmail_draft_id"]:
+                    st.link_button("Open Gmail draft", messages.gmail_draft_url(m["gmail_draft_id"]))
+                    st.caption("Review and send this message in Gmail. The app does not send it.")
+                    if st.button("Check whether it was sent", key=f"syncdraft{m['id']}"):
+                        found = run_action(
+                            lambda: messages.confirm_gmail_sent(
+                                conn, settings, user, m["id"], mail_provider(settings, user.id)),
+                            rerun=False)
+                        if found:
+                            st.session_state["flash"] = "Gmail sent copy recorded in Ocean Air."
+                            st.rerun()
+                        elif found is False:
+                            st.info("No matching sent email found yet. Send the draft in Gmail, then check again.")
+                elif st.button("Create Gmail draft", key=f"draftmail{m['id']}"):
+                    run_action(lambda: messages.create_gmail_draft(
+                        conn, settings, user, m["id"], mail_provider(settings, user.id)),
+                        "Gmail draft created. Open it here, review it, and send it from Gmail.")
             else:
                 if m["channel"] == "whatsapp":
                     try:

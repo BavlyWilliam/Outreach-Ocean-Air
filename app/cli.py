@@ -9,7 +9,8 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli new-code --email X              new code (activation or password reset)
     python -m app.cli list-codes | revoke-code ID | deactivate --email X
     python -m app.cli reset-owner-password            if you forget your own password
-    python -m app.cli set-language-owner --language es --email amira@...
+    python -m app.cli set-language-owner --language es --email amira@... [--move-existing]
+    python -m app.cli update-user --email X --name "Full Name" --title "Job title" [--role sales_agent]
     python -m app.cli audit
   Catalogue and assets
     python -m app.cli import-file catalogue_data/morocco_collection_2026_27.json
@@ -21,13 +22,19 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli discover --source gemini --type tour_operator --location Madrid --language es
     python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT
     python -m app.cli import-leads exhibitors.csv --label "FITUR 2027"
+    python -m app.cli discovery-status [--clear gemini_search]   what each source needs, costs, has used
     python -m app.cli research --pending 10           research, score and match new leads
-  Outreach (nothing is sent without approval in the app)
+    python -m app.cli check-email-domains [--force]   do contacts' email domains accept mail? (DNS only)
+    python -m app.cli export-leads leads.csv          every visible company with the reason it fits
+  Outreach (email is placed in Gmail Drafts; the user sends it manually)
     python -m app.cli draft --company ID [--contact ID] [--channel email] [--no-ai]
     python -m app.cli gmail-connect                   connect YOUR Gmail (browser consent)
-    python -m app.cli send --message ID               send one approved email
+    python -m app.cli gmail-draft --message ID        create a Gmail draft from an approved email
     python -m app.cli sync-inbox                      record replies, opt-outs, bounces
     python -m app.cli followups                       draft due follow-ups
+  Safety
+    python -m app.cli stop-outreach --reason "..."     nothing reaches a prospect until resumed
+    python -m app.cli resume-outreach                 System Owner only
   Operations
     python -m app.cli report [--by market|language|country|assigned_user|lead_source]
     python -m app.cli backup
@@ -125,6 +132,18 @@ def main(argv: list[str] | None = None) -> int:
     slo = sub.add_parser("set-language-owner")
     slo.add_argument("--language", required=True)
     slo.add_argument("--email", default=None, help="omit for the shared pool")
+    slo.add_argument("--move-existing", action="store_true",
+                     help="also move this language's not-yet-contacted companies and unsubmitted drafts")
+    uu = sub.add_parser("update-user", help="name and job title (email signature), and role")
+    uu.add_argument("--email", required=True)
+    uu.add_argument("--name", required=True)
+    uu.add_argument("--title", required=True)
+    uu.add_argument("--role", default=None, choices=["sales_manager", "vp", "sales_agent", "viewer"])
+    sub.add_parser("stop-outreach").add_argument("--reason", required=True)
+    sub.add_parser("resume-outreach")
+    ced = sub.add_parser("check-email-domains")
+    ced.add_argument("--force", action="store_true", help="check every contact again")
+    sub.add_parser("export-leads").add_argument("path")
     sub.add_parser("import-file").add_argument("path")
     imw = sub.add_parser("import-website")
     imw.add_argument("--limit", type=int, default=None)
@@ -136,14 +155,19 @@ def main(argv: list[str] | None = None) -> int:
     imr.add_argument("--destination", default="dubai")
     d = sub.add_parser("discover")
     d.add_argument("--source", choices=["osm", "gemini", "places"], default="osm",
-                   help="osm = OpenStreetMap (free); gemini and places need billing")
+                   help="osm = OpenStreetMap (free); gemini and places are billed and must be enabled in .env")
     d.add_argument("--country", default=None, help="ISO country code to avoid same-named cities, e.g. ES")
     d.add_argument("--type", required=True, help="tour_operator, travel_agency, dmc, ...")
     d.add_argument("--location", required=True)
     d.add_argument("--language", required=True, choices=["es", "it", "en", "ar"])
     d.add_argument("--region", default=None, help="ISO country code for Places, e.g. ES, IT, AE")
     d.add_argument("--market", default=None, choices=["ES_LATAM", "IT", "UAE"])
-    d.add_argument("--limit", type=int, default=10)
+    d.add_argument("--limit", type=int, default=None, help="results at most (capped by DISCOVERY_MAX_RESULTS)")
+    d.add_argument("--force", action="store_true",
+                   help="run a billed search again even if the same search ran in the last DISCOVERY_REPEAT_DAYS")
+    ds = sub.add_parser("discovery-status")
+    ds.add_argument("--clear", default=None, choices=["openstreetmap", "gemini_search", "google_places"],
+                    help="owner: clear a source's pause (e.g. after enabling billing)")
     il = sub.add_parser("import-leads")
     il.add_argument("path")
     il.add_argument("--label", default="csv")
@@ -155,7 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--contact", type=int, default=None)
     dr.add_argument("--channel", default="email", choices=["email", "whatsapp", "linkedin"])
     dr.add_argument("--no-ai", action="store_true")
-    sub.add_parser("send").add_argument("--message", type=int, required=True)
+    gd = sub.add_parser("gmail-draft", help="place an approved email in Gmail Drafts for manual review")
+    gd.add_argument("--message", type=int, required=True)
     rp = sub.add_parser("report")
     rp.add_argument("--by", default="market")
     a = p.parse_args(argv)
@@ -217,8 +242,36 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
     elif a.cmd == "set-language-owner":
         from . import leads
         owner = _owner(s, c)
-        leads.set_language_owner(c, s, owner, a.language, _user_id(c, a.email) if a.email else None)
-        print(f"{a.language} leads now go to {a.email or 'the shared pool'} by default.")
+        moved = leads.set_language_owner(c, s, owner, a.language, _user_id(c, a.email) if a.email else None,
+                                         move_open_work=a.move_existing)
+        print(f"{a.language} leads now go to {a.email or 'the shared pool'} by default."
+              + (f" Moved {moved['companies']} companies and {moved['drafts']} drafts." if a.move_existing else ""))
+    elif a.cmd == "update-user":
+        owner = _owner(s, c)
+        uid = _user_id(c, a.email)
+        auth.update_profile(c, s, owner, uid, full_name=a.name, job_title=a.title)
+        if a.role:
+            auth.change_role(c, s, owner, uid, a.role)
+        print(f"{a.email}: {a.name}, {a.title}" + (f", role {a.role}" if a.role else "") + ".")
+    elif a.cmd == "stop-outreach":
+        from . import outreach_control
+        outreach_control.stop(c, s, _user(s, c), a.reason)
+        print("All outreach is stopped. Emails already in Gmail Drafts are not removed: do not send them.")
+    elif a.cmd == "resume-outreach":
+        from . import outreach_control
+        outreach_control.resume(c, s, _owner(s, c))
+        print("Outreach resumed.")
+    elif a.cmd == "check-email-domains":
+        from . import leads
+        _user(s, c)
+        print(leads.check_email_domains(c, force=a.force))
+    elif a.cmd == "export-leads":
+        from pathlib import Path
+
+        from . import leads
+        rows = leads.export_rows(c, _user(s, c))
+        Path(a.path).write_text(leads.export_csv(rows), encoding="utf-8-sig")
+        print(f"{len(rows)} companies written to {a.path} (internal use only; do not publish).")
     elif a.cmd == "import-file":
         from .importers.catalogue_file import import_file
         print("Imported as drafts:", import_file(c, s, _owner(s, c), a.path),
@@ -252,14 +305,28 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
         elif a.source == "gemini":
             run = discovery.run_gemini_search(c, s, user, discovery.gemini_grounded_transport(s),
                                               company_type=a.type, location=a.location, language=a.language,
-                                              market_code=a.market, limit=a.limit)
+                                              market_code=a.market, limit=a.limit, force=a.force)
         else:
             run = discovery.run_places_search(c, s, user, discovery.places_client(s), company_type=a.type,
                                               location=a.location, language=a.language, region_code=a.region,
-                                              market_code=a.market, limit=a.limit)
+                                              market_code=a.market, limit=a.limit, force=a.force)
         r = c.execute("SELECT * FROM discovery_runs WHERE id=?", (run,)).fetchone()
-        print(f"Search: {r['query']}\nfound {r['found']}, new {r['created']}, already known {r['duplicates']},"
-              f" skipped {r['skipped']}.\nNext: python -m app.cli research --pending {r['created'] or 10}")
+        print(f"Search {r['id']}: {r['query']}{' (from cache)' if r['from_cache'] else ''}\nfound {r['found']},"
+              f" new {r['created']}, already known {r['duplicates']}, skipped {r['skipped']},"
+              f" billed units {r['units']}.")
+        for cand in discovery.run_candidates(c, user, run):
+            print(f"  [{cand['new']}] {cand['company']} {cand['website']}\n      why: {cand['why it may fit'][:120]}"
+                  f"\n      found on: {cand['found on'][:160]}")
+        print(f"Next: python -m app.cli research --pending {r['created'] or 10}")
+    elif a.cmd == "discovery-status":
+        from . import discovery_guard as guard
+        if a.clear:
+            guard.clear_pause(c, s, _owner(s, c), a.clear)
+            print(f"Pause cleared for {a.clear}.")
+        for row in guard.source_status(c, s):
+            print(f"{row['source']}\n  needs: {row['needs']} | key: {row['key']} | billing: {row['billing']}"
+                  f"\n  cost: {row['cost']}\n  today: {row.get('today', '-')} | this month: {row.get('this_month', '-')}"
+                  f"\n  status: {row['status']}\n")
     elif a.cmd == "import-leads":
         from . import discovery
         r = discovery.import_csv(c, s, _user(s, c), a.path, source_label=a.label)
@@ -296,14 +363,14 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
     elif a.cmd == "gmail-connect":
         from .mail import gmail_connect
         user = _user(s, c)
-        print(f"Connected {gmail_connect(s, user.id)} for {user.email}. Mode: {s.outbound_mode}"
+        print(f"Connected {gmail_connect(s, user.id, user.email)} for {user.email}. Mode: {s.outbound_mode}"
               + (f" (all emails go to {s.test_email_address})" if s.outbound_mode == "test" else ""))
-    elif a.cmd == "send":
+    elif a.cmd == "gmail-draft":
         from . import messages
         from .mail import GmailProvider
         user = _user(s, c)
-        ext = messages.execute_email(c, s, user, a.message, GmailProvider(s, user.id))
-        print(f"Sent (Gmail id {ext}).")
+        draft_id = messages.create_gmail_draft(c, s, user, a.message, GmailProvider(s, user.id))
+        print(f"Gmail draft {draft_id} created. Review and send it from Gmail.")
     elif a.cmd == "sync-inbox":
         from . import inbox
         from .mail import GmailProvider

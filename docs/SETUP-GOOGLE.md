@@ -9,39 +9,46 @@ Everything except Google Search discovery and Places works on a free Gemini key:
 * Each Gemini model has its own small daily allowance. The app uses a **chain**: drafting tries `GEMINI_MODEL` first; catalogue import, research and reply classification start on `GEMINI_LIGHT_MODEL`; both fall back along `GEMINI_FALLBACK_MODELS` when a model is out of quota or overloaded. `llm_calls.model` records which model answered.
 * When every model in the chain is out of quota, jobs stop with a clear message (no endless retries). Allowances reset daily (midnight US Pacific time). Re-run the job the next day: imports skip what is done.
 * Research keeps working without AI: emails, phones, social links and language come from code; only the summary needs the AI.
-* Discovery: use **OpenStreetMap** (free) and **CSV** imports.
+* Discovery: use **OpenStreetMap** (free) and **CSV** imports. The two Google discovery sources are billed and stay **off** until you enable them in `.env` (see docs/DISCOVERY.md for limits and costs).
 
 ## 1. Gemini with Google Search grounding (lead discovery, needs billing)
 
 The key in `.env` works for normal Gemini calls (catalogue import, research, drafting), but Google Search grounding answered **429 quota exceeded**: grounded search needs a key on a project with **billing enabled**.
 
 1. https://aistudio.google.com → *Get API key* → choose (or create) the Google Cloud project → *Set up billing*.
-2. Put the key in `.env` as `GEMINI_API_KEY`.
-3. Test: `python -m app.cli discover --source gemini --type tour_operator --location Madrid --language es`
+2. Put the key in `.env` as `GEMINI_API_KEY`, and switch the source on: `DISCOVERY_GEMINI_SEARCH_ENABLED=true`.
+3. Check: `python -m app.cli discovery-status` should say *Ready* for Google Search via Gemini.
+4. Test: `python -m app.cli discover --source gemini --type tour_operator --location Madrid --language es --limit 5`
 
-Google charges per grounded search beyond the free allowance; see the Gemini API pricing page. Each search is one run in the app.
+Cost (Google's pricing page, 2026-12-05): grounding is not available on the free tier; on a paid project Gemini 3 models include 5,000 grounded prompts a month, then $14 per 1,000 search queries (one prompt can run several). The app's limits (`DISCOVERY_GEMINI_DAILY_LIMIT`, `DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT`, default 10 a day and 4,000 a month) keep you inside the free allowance; raising the monthly limit above it is your decision to pay. A 429 "quota" answer pauses the source until 08:00 UTC instead of retrying. Also set a budget alert on the project.
+
+Before using it in production, read the "Grounding with Google Search" section of the Gemini API terms: it restricts caching grounded results, collecting their links programmatically and using them to choose pages to crawl (see docs/DISCOVERY.md).
 
 ## 2. Places API (New)
 
 1. https://console.cloud.google.com → *APIs & Services* → *Enable APIs* → **Places API (New)**.
 2. *Credentials* → *Create credentials* → *API key* → *Restrict key* → API restrictions: Places API (New) only.
-3. `.env`: `GOOGLE_PLACES_API_KEY=...`
-4. Test: `python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT`
+3. `.env`: `GOOGLE_PLACES_API_KEY=...` and `DISCOVERY_PLACES_ENABLED=true`.
+4. Test: `python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT --limit 10`
+
+Cost: each search is one Text Search request asking for the website field, which Google bills as *Text Search Enterprise*: 1,000 free a month, then $35 per 1,000 (pricing page, 2026-12-05). The app asks for one page only (at most 20 results) and its limits (`DISCOVERY_PLACES_DAILY_LIMIT` 20, `DISCOVERY_PLACES_MONTHLY_LIMIT` 900) stay under the free allowance. In the Cloud console you can also cap *Places API (New) → Quotas → Text Search requests per day*.
 
 Terms: the app keeps the place id permanently and other Places data for 30 days only (`python -m app.cli purge-places` clears older data; schedule it weekly).
 
 ## 3. Gmail (sending and reply tracking)
 
-Testing uses **your own Gmail**; production uses the **Ocean Air Google Workspace** mailboxes.
+Each seller connects **their own** mailbox; the admin does not need one. Your current setup (docs/SETUP-LOCAL.md): the Italian seller account uses `m.desouki150@gmail.com`, Amira's account uses `amira.ayman@oceanairtravels.com` (Ocean Air runs on Google Workspace, so the Gmail API works for it).
 
 1. Console → *Enable APIs* → **Gmail API**.
-2. *OAuth consent screen*: for testing choose *External*, add your Gmail address as a test user. For production on Google Workspace choose *Internal* (only company accounts can connect).
-3. Scopes: `https://www.googleapis.com/auth/gmail.send` and `https://www.googleapis.com/auth/gmail.readonly` (nothing else; the app never deletes or modifies mail).
+2. *OAuth consent screen* (Google Auth Platform → Audience): user type **External**, publishing status **Testing**, and add **both** seller addresses as test users. *Internal* would allow only @oceanairtravels.com accounts, which shuts out the gmail.com seller.
+3. Scopes: `https://www.googleapis.com/auth/gmail.compose` and `https://www.googleapis.com/auth/gmail.readonly`. Compose is needed to create Gmail drafts; the app does not call Gmail's send method. Because the app requests a new scope, reconnect any mailbox that was authorized before this change.
 4. *Credentials* → *Create credentials* → *OAuth client ID* → **Desktop app** → download the JSON.
 5. Save it as `data/secrets/gmail_client_secret.json` (the folder is ignored by Git).
-6. `python -m app.cli gmail-connect` → log in with your app email and password → your browser opens → choose your Gmail → allow. The token is saved as `data/secrets/gmail_token_user<ID>.json`.
-7. Keep `OUTBOUND_MODE=test` and `TEST_EMAIL_ADDRESS=<your address>` while testing: every email goes to you, with the real recipient shown in the subject.
+6. For each seller: `python -m app.cli gmail-connect` → log in with **that seller's app email and password** → your browser opens → choose **the same Google account** → allow. The app refuses a different Google account (it deletes that token and tells you), so the Italian emails can't end up in Amira's mailbox or the reverse. The token is saved as `data/secrets/gmail_token_user<ID>.json`.
+7. Keep `OUTBOUND_MODE=test` and `TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com` while testing: each Gmail draft is addressed to the admin, with the real recipient shown in the subject. The seller reviews and sends it from Gmail.
 
-Amira connects her own company mailbox the same way, logged in as herself, on the machine that runs the app. Each person sends from their own mailbox.
+**Every 7 days:** Google ends the connections of an External app in *Testing* after 7 days. The app then says "Your Gmail connection has expired"; run step 6 again for that seller. Publishing the app removes the limit, but Gmail's scopes then need Google's verification.
 
-**Going live** (only with your explicit decision): on the production server set `APP_ENV=prod` and `OUTBOUND_MODE=live`. The app refuses `live` in any other environment.
+**If Google says the app is blocked:** a Google Workspace admin can block any OAuth app for company accounts. Ask Ocean Air's Workspace admin to allow it (Admin console → Security → API controls → App access control).
+
+**Going live** (only with your explicit decision): set `APP_ENV=prod` and `OUTBOUND_MODE=live`. The app refuses `live` in any other environment. `prod` uses its own, empty database (`data/oceanair_prod.sqlite3`), so users, catalogue and leads are set up there again. Live mode puts the real prospect's address in the Gmail draft; the seller still reviews and sends it.
