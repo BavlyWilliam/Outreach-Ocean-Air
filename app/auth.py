@@ -1,16 +1,15 @@
-"""Users, one-time invitation codes, and login sessions.
+"""Users, passwords and login sessions.
 
-How access works:
-  * The System Owner sets their own password once (create-owner) and logs in
-    with email + password.
-  * The owner creates a user and the system issues a one-time invitation code.
-    The owner never sets or sees anyone else's password.
-  * The new user enters email + invitation code + a password of their choice.
-    The code is then used up. From then on they log in with email + password.
-  * Forgotten password: the owner issues a password-reset code, which works
-    the same way and ends the user's open sessions.
+How access works (owner decision 2026-12-08: no invitation codes):
+  * Everyone logs in with their email address (the username) and a password.
+  * The System Owner sets their own password once (create-owner).
+  * The owner creates each user with a password and gives it to them.
+  * Forgotten password: the owner sets a new one (set_password). The user's
+    open sessions end and a lock-out after failed logins is cleared.
+    The owner's own password: python -m app.cli reset-owner-password.
   * Removing access: deactivate the user. Their sessions end immediately.
-Every outcome is written to the audit log.
+Passwords are stored only as scrypt hashes. Every outcome is written to the
+audit log, never the password itself.
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Literal
 
 from . import audit, security
 from .config import Settings
@@ -27,12 +25,9 @@ from .rbac import Perm, PermissionDenied, role_permissions
 
 MAX_FAILED_LOGINS = 5
 LOCKOUT_MINUTES = 15
-UNUSABLE_PASSWORD = "!"  # stored until the user activates; never matches any password
+UNUSABLE_PASSWORD = "!"  # never matches any password (users created before 2026-12-08 that never got one)
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 GENERIC_LOGIN_ERROR = "Login failed. Check your email and password."
-GENERIC_CODE_ERROR = "That code is not valid for this email. It may be used, revoked or expired."
-
-Purpose = Literal["activation", "password_reset"]
 
 
 class AuthError(Exception):
@@ -53,14 +48,6 @@ class CurrentUser:
     def require(self, perm: Perm) -> None:
         if not self.can(perm):
             raise PermissionDenied(f"{self.email} lacks permission {perm.value}")
-
-
-@dataclass(frozen=True)
-class IssuedToken:
-    token_id: int
-    plaintext: str          # shown once to the owner; only its hash is stored
-    expires_at: str
-    purpose: str
 
 
 def _iso(dt: datetime) -> str:
@@ -137,26 +124,52 @@ def create_owner(conn: sqlite3.Connection, settings: Settings, *, email: str,
 
 
 def create_user(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, *,
-                email: str, full_name: str, role_code: str,
-                ttl_days: int | None = None) -> tuple[int, IssuedToken]:
-    """Create a user and their one-time activation code. Owner only."""
+                email: str, full_name: str, role_code: str, password: str,
+                job_title: str = "") -> int:
+    """Create a user who logs in with this email and password. Owner only."""
     actor.require(Perm.USERS_MANAGE)
     if role_code == "owner":
         raise PermissionDenied("The owner role cannot be assigned.")
     email = _validate_email(email)
+    if len(full_name.strip()) < 2:
+        raise ValueError("Enter the full name as it should appear in the email signature.")
+    security.check_password_strength(password)
     with transaction(conn):
         if not conn.execute("SELECT 1 FROM roles WHERE code=?", (role_code,)).fetchone():
             raise ValueError(f"Unknown role: {role_code}")
+        if conn.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+            raise ValueError(f"A user with the email {email} already exists.")
         now = utcnow()
         uid = conn.execute(
             "INSERT INTO users (email, full_name, role_code, password_hash, created_at, updated_at)"
             " VALUES (?,?,?,?,?,?)",
-            (email, full_name.strip(), role_code, UNUSABLE_PASSWORD, now, now),
+            (email, full_name.strip(), role_code, security.hash_password(password), now, now),
         ).lastrowid
+        if job_title.strip():
+            conn.execute("UPDATE users SET job_title=? WHERE id=?", (job_title.strip(), uid))
         audit.log(conn, "user.created", actor_user_id=actor.id, environment=settings.app_env,
                   entity_type="user", entity_id=uid, details={"email": email, "role": role_code})
-    return uid, issue_token(conn, settings, actor, user_id=uid, purpose="activation",
-                            ttl_days=ttl_days)
+    return uid
+
+
+def set_password(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                 user_id: int, new_password: str) -> None:
+    """The owner sets a new password for another user (first password or forgotten one).
+    Ends the user's open sessions and clears a lock-out. Owner only."""
+    actor.require(Perm.USERS_MANAGE)
+    if user_id == actor.id:
+        raise PermissionDenied("Change your own password with: python -m app.cli reset-owner-password")
+    security.check_password_strength(new_password)
+    with transaction(conn):
+        row = conn.execute("SELECT id FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ValueError("No such user.")
+        conn.execute("UPDATE users SET password_hash=?, failed_login_count=0, locked_until=NULL,"
+                     " updated_at=? WHERE id=?",
+                     (security.hash_password(new_password), utcnow(), user_id))
+        _end_sessions(conn, user_id)
+        audit.log(conn, "user.password_set", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="user", entity_id=user_id)
 
 
 def change_role(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
@@ -240,103 +253,6 @@ def verify_owner_password(conn: sqlite3.Connection, settings: Settings, email: s
             _register_failure(conn, settings, row, "auth.cli_owner_failed", {"email": email})
         raise AuthError("Owner email or password is wrong (or the account is locked).")
     return _load_user(conn, row["id"])
-
-
-# --------------------------------------------------------------------------- invitation codes
-
-def issue_token(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, *,
-                user_id: int, purpose: Purpose | None = None, ttl_days: int | None = None,
-                label: str = "") -> IssuedToken:
-    """Issue a one-time code. Owner only. Any older unused code for the user is revoked."""
-    actor.require(Perm.USERS_MANAGE)
-    ttl_days = ttl_days or settings.token_default_ttl_days
-    if not 1 <= ttl_days <= 30:
-        raise ValueError("A code must expire within 1 to 30 days.")
-    with transaction(conn):
-        user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-        if not user:
-            raise ValueError("No such user.")
-        if user["role_code"] == "owner":
-            raise PermissionDenied("The owner signs in with a password, not a code.")
-        if purpose is None:
-            purpose = "activation" if user["password_hash"] == UNUSABLE_PASSWORD else "password_reset"
-        now = _now()
-        conn.execute("UPDATE access_tokens SET revoked_at=?, revoked_by=? WHERE user_id=?"
-                     " AND used_at IS NULL AND revoked_at IS NULL", (_iso(now), actor.id, user_id))
-        plaintext = security.new_token()
-        expires = _iso(now + timedelta(days=ttl_days))
-        tid = conn.execute(
-            "INSERT INTO access_tokens (user_id, token_hash, token_prefix, scopes_json, label,"
-            " created_at, created_by, expires_at, purpose) VALUES (?,?,?,?,?,?,?,?,?)",
-            (user_id, security.keyed_hash(plaintext, settings.token_pepper), plaintext[:7],
-             "[]", label, _iso(now), actor.id, expires, purpose),
-        ).lastrowid
-        audit.log(conn, "token.issued", actor_user_id=actor.id, environment=settings.app_env,
-                  entity_type="access_token", entity_id=tid,
-                  details={"user_id": user_id, "purpose": purpose, "expires_at": expires})
-    return IssuedToken(tid, plaintext, expires, purpose)
-
-
-def revoke_token(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
-                 token_id: int) -> None:
-    """Cancel an unused code. To remove a user's access, deactivate the user."""
-    actor.require(Perm.USERS_MANAGE)
-    with transaction(conn):
-        cur = conn.execute("UPDATE access_tokens SET revoked_at=?, revoked_by=? WHERE id=?"
-                           " AND revoked_at IS NULL AND used_at IS NULL",
-                           (utcnow(), actor.id, token_id))
-        if cur.rowcount == 0:
-            raise ValueError("Code not found, already used, or already revoked.")
-        audit.log(conn, "token.revoked", actor_user_id=actor.id, environment=settings.app_env,
-                  entity_type="access_token", entity_id=token_id)
-
-
-def list_tokens(conn: sqlite3.Connection, actor: CurrentUser) -> list[sqlite3.Row]:
-    actor.require(Perm.USERS_MANAGE)
-    return conn.execute(
-        "SELECT t.id, u.email, t.purpose, t.token_prefix, t.created_at, t.expires_at,"
-        " t.used_at, t.revoked_at FROM access_tokens t JOIN users u ON u.id = t.user_id"
-        " ORDER BY t.id DESC").fetchall()
-
-
-def redeem_token(conn: sqlite3.Connection, settings: Settings, *, email: str, code: str,
-                 new_password: str) -> str:
-    """Use a one-time code to set a password. Logs the user in; returns a session id."""
-    security.check_password_strength(new_password)
-    now = _iso(_now())
-    with transaction(conn):
-        user = conn.execute("SELECT * FROM users WHERE email=?", (email.strip(),)).fetchone()
-        tok = conn.execute("SELECT * FROM access_tokens WHERE token_hash=?",
-                           (security.keyed_hash(security.normalise_token(code),
-                                                settings.token_pepper),)).fetchone()
-        reason = None
-        if not user or not user["is_active"]:
-            reason = "unknown_or_inactive_user"
-        elif _is_locked(user):
-            reason = "locked"
-        elif not tok or tok["user_id"] != user["id"]:
-            reason = "bad_code"
-        elif tok["used_at"]:
-            reason = "code_already_used"
-        elif tok["revoked_at"]:
-            reason = "code_revoked"
-        elif tok["expires_at"] <= now:
-            reason = "code_expired"
-        if reason:
-            _register_failure(conn, settings, user, "auth.code_failed",
-                              {"email": email, "reason": reason})
-        else:
-            conn.execute("UPDATE access_tokens SET used_at=?, last_used_at=? WHERE id=?",
-                         (now, now, tok["id"]))
-            conn.execute("UPDATE users SET password_hash=?, failed_login_count=0,"
-                         " locked_until=NULL, updated_at=? WHERE id=?",
-                         (security.hash_password(new_password), now, user["id"]))
-            _end_sessions(conn, user["id"])
-            audit.log(conn, f"auth.{tok['purpose']}", actor_user_id=user["id"],
-                      environment=settings.app_env, entity_type="access_token",
-                      entity_id=tok["id"])
-            return _new_session(conn, settings, user["id"])
-    raise AuthError(GENERIC_CODE_ERROR)
 
 
 # --------------------------------------------------------------------------- login / sessions

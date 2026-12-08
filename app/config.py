@@ -96,7 +96,6 @@ class Settings(BaseModel):
     followup_days: tuple[int, int] = (4, 10)
     company_website: str = "https://oceanairtravels.com"
     session_ttl_minutes: int = Field(default=480, ge=5, le=24 * 60)
-    token_default_ttl_days: int = Field(default=7, ge=1, le=30)
     discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
 
     @field_validator("token_pepper")
@@ -154,7 +153,6 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
         "daily_email_limit": int(os.getenv("DAILY_EMAIL_LIMIT", "30")),
         "followup_days": (int(days[0]), int(days[1])),
         "session_ttl_minutes": int(os.getenv("SESSION_TTL_MINUTES", "480")),
-        "token_default_ttl_days": min(int(os.getenv("TOKEN_DEFAULT_TTL_DAYS", "7")), 30),
     }
     values.update(overrides)
     try:

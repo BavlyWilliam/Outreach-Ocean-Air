@@ -10,7 +10,7 @@ Three markets: **Spanish-speaking** (Amira's account and mailbox), **Italy** (th
 
 | Phase | Scope | State |
 |---|---|---|
-| 1. Foundations | Environments, users and roles, one-time codes, login, audit log | Done |
+| 1. Foundations | Environments, users and roles, email + password login (owner sets passwords), audit log | Done |
 | 2. Catalogue | All destinations, 90+ website tours, Morocco Collection (PDF), Al Khayma restaurant and menu, typed prices | Done |
 | 3. Discovery and research | OpenStreetMap (free), Google Search via Gemini and Google Places (both billed, opt-in, with quota and cost limits), CSV; website research with verified evidence; scoring; product matching | Done |
 | 4. Outreach and approval | Native drafts in ES/IT/EN/AR, checks, approval centre, Gmail Drafts for manual review and sending, WhatsApp/LinkedIn, 10 email banners | Done |
@@ -18,6 +18,7 @@ Three markets: **Spanish-speaking** (Amira's account and mailbox), **Italy** (th
 | 6. Commercial | Quotations, discount authority (15% / VP), opportunities, bookings | Done |
 | 7. Reporting | Pipelines per market and consolidated; funnels by country, language, user, source, channel; revenue | Done |
 | 8. Daily use and safety | *Today* page per person, one switch that stops all outreach, one mailbox per seller, template-leftover and outside-link checks, email-domain check (DNS only), lead export with the reason each fits | Done |
+| 9. Interface polish | Ocean Air theme (brand blue, navy menu, logo), grouped menu with icons and a count on *Today*, one page header everywhere, primary / secondary / danger buttons, cards, readable tables, branded login | Done |
 
 Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **OpenStreetMap** and CSV imports. Optional with billing, off until enabled in `.env`: Google Search discovery via Gemini, Google Places (see [docs/DISCOVERY.md](docs/DISCOVERY.md) for limits and costs). Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
 
@@ -33,7 +34,7 @@ python -m app.cli new-secret        # first time only: paste the output after TO
 # .env is the only settings file. Also fill in GEMINI_API_KEY and TEST_EMAIL_ADDRESS there.
 python -m app.cli init-db           # creates or upgrades data\oceanair_dev.sqlite3
 python -m app.cli create-owner      # first time only: email + password
-python -m pytest                    # all tests should pass (149)
+python -m pytest                    # all tests should pass (153)
 python -m app.cli register-assets   # the 10 email banners
 streamlit run ui/streamlit_app.py   # opens http://localhost:8501
 ```

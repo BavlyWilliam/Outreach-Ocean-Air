@@ -1,0 +1,39 @@
+# Ocean Air look and feel. Streamlit reads this file when the app is started
+# from the project folder:  streamlit run ui/streamlit_app.py
+# Colours: Ocean Air blue (#0097CA, from the logo) and a deep navy menu.
+# Extra styling that the theme can't express lives in ui/theme.py.
+
+[client]
+# Hide Streamlit's own "Deploy" button and developer menu items.
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#0097CA"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F6F9"
+textColor = "#1B2B3A"
+linkColor = "#007AA5"
+borderColor = "#DCE3EA"
+showWidgetBorder = true
+showSidebarBorder = false
+baseRadius = "10px"
+buttonRadius = "8px"
+baseFontSize = 16
+headingFontSizes = ["2rem", "1.4rem", "1.15rem", "1rem", "0.95rem", "0.9rem"]
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+dataframeBorderColor = "#E3E9EF"
+dataframeHeaderBackgroundColor = "#EEF4F8"
+dataframeHeaderTextColor = "#3E5468"
+blueColor = "#0097CA"
+chartCategoricalColors = ["#0097CA", "#0B2540", "#F2A541", "#2FA37B", "#8E6CC9", "#E0584E", "#7FA8C4"]
+
+[theme.sidebar]
+backgroundColor = "#0B2540"
+secondaryBackgroundColor = "#143352"
+textColor = "#E7EEF5"
+primaryColor = "#3BB8E6"
+borderColor = "#24486B"
+linkColor = "#7FD3F2"

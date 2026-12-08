@@ -20,10 +20,10 @@ def test_weak_passwords_rejected(pw):
         security.check_password_strength(pw)
 
 
-def test_tokens_are_unique_and_long():
-    toks = {security.new_token() for _ in range(1000)}
-    assert len(toks) == 1000
-    assert all(t.startswith("OA-") and len(t) == 27 for t in toks)
+def test_session_ids_are_unique_and_long():
+    ids = {security.new_session_id() for _ in range(1000)}
+    assert len(ids) == 1000
+    assert all(len(i) >= 43 for i in ids)       # 256 bits, URL-safe base64
 
 
 def test_keyed_hash_depends_on_pepper():

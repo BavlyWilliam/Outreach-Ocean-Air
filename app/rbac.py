@@ -2,7 +2,7 @@
 
 Permissions are checked in Python on every protected action, from the
 user's role. Only the owner role has users.manage, so nobody else can create
-users, issue invitation codes or change roles, including their own.
+users, set passwords or change roles, including their own.
 
 Business authority (decided by the System Owner, 2026-12-01):
   * Outbound messages: the owner approves everything. A sales manager may
@@ -23,7 +23,7 @@ from enum import Enum
 
 
 class Perm(str, Enum):
-    USERS_MANAGE = "users.manage"            # create users, issue/revoke codes, change roles
+    USERS_MANAGE = "users.manage"            # create users, set passwords, change roles
     AUDIT_VIEW = "audit.view"
     LEADS_VIEW = "leads.view"
     LEADS_EDIT = "leads.edit"

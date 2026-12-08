@@ -31,12 +31,12 @@ GEMINI_API_KEY=<your key from Google AI Studio>
 TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com
 ```
 
-`TOKEN_PEPPER` is the app's own secret key. The database stores login sessions and one-time codes only as fingerprints made with this key, so someone holding a copy of the database, but not your `.env`, can't use or test them. Make it once and keep it. Changing it logs everyone out and cancels unused codes; passwords keep working.
+`TOKEN_PEPPER` is the app's own secret key. The database stores login sessions only as fingerprints made with this key, so someone holding a copy of the database, but not your `.env`, can't use them. Make it once and keep it. Changing it logs everyone out; passwords keep working.
 
 Check, then start (stop a running Streamlit with Ctrl+C first: settings are read at start):
 
 ```powershell
-python -m pytest                       # 149 passed
+python -m pytest                       # 153 passed
 streamlit run ui/streamlit_app.py
 ```
 
@@ -44,8 +44,10 @@ Log in as `bavlywilliamwork@gmail.com` with your usual password (forgotten: `pyt
 
 ## 2. Accounts (once, in the app as the owner)
 
-1. *Users and access → Edit a user* → `m.desouki150@gmail.com`: it is still called "Amira Marmora" from testing. Enter the name and job title Italian prospects should see in the signature, role **sales_agent**, Save. Its password is the one set on 29 November; if unknown, *New code* → give it a code → *First time or reset password* on the login page.
-2. *Add a user* → `amira.ayman@oceanairtravels.com`, "Amira Ayman", role **sales_manager** → copy the one-time code (shown once) → on the login page, *First time or reset password*: email, code, new password. Then *Edit a user* for her job title.
+Everyone logs in with an email address and a password; you set the passwords (no invitation codes since 2026-12-08). During testing you use all three accounts yourself.
+
+1. *Users and access → Edit a user* → `m.desouki150@gmail.com`: it is still called "Amira Marmora" from testing. Enter the name and job title Italian prospects should see in the signature, role **sales_agent**, Save. Its password is the one set on 29 November; if unknown, *Set a new password*.
+2. *Add a user* → email `amira.ayman@oceanairtravels.com`, full name "Amira Ayman", job title (as in her signature), role **sales_manager**, a password of your choice → *Create user*. If the table already lists her with login status *no password yet* (made with a code that was never used), use *Set a new password* instead.
 3. *Settings → Language owners*, with the "also move…" box ticked: **Italian** → the Italian account, Save; **Spanish** → Amira Ayman, Save. On today's data that moves 21 Italian companies with 12 drafts and 18 Spanish companies with 8 drafts. Not-fit companies stay where they are. Draft #5 (Bravo Bike) stays too: it's Spanish, but the company is marked English. Cancel it.
 
 ## 3. Gmail (once, then every 7 days)

@@ -5,9 +5,9 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli new-secret                      random value for TOKEN_PEPPER
     python -m app.cli init-db                         create or upgrade the database
     python -m app.cli create-owner                    you, once
-    python -m app.cli create-user                     new user + one-time invitation code
-    python -m app.cli new-code --email X              new code (activation or password reset)
-    python -m app.cli list-codes | revoke-code ID | deactivate --email X
+    python -m app.cli create-user                     new user: email, name, role, password
+    python -m app.cli set-password --email X          new password for a user (forgotten, or first one)
+    python -m app.cli deactivate --email X
     python -m app.cli reset-owner-password            if you forget your own password
     python -m app.cli set-language-owner --language es --email amira@... [--move-existing]
     python -m app.cli update-user --email X --name "Full Name" --title "Job title" [--role sales_agent]
@@ -101,13 +101,6 @@ def _new_password() -> str:
             print(e)
 
 
-def _show_code(email: str, t: auth.IssuedToken) -> None:
-    kind = "INVITATION" if t.purpose == "activation" else "PASSWORD-RESET"
-    print(f"\n{kind} CODE for {email} (shown once, works once):\n\n    {t.plaintext}\n")
-    print(f"Valid until {t.expires_at} UTC. Send it privately. They open the app, choose")
-    print("'First time or reset password', and enter their email, this code and a new password.\n")
-
-
 def _user_id(c, email: str) -> int:
     row = c.execute("SELECT id FROM users WHERE email=?", (email.strip(),)).fetchone()
     if not row:
@@ -118,14 +111,11 @@ def _user_id(c, email: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("new-secret", "init-db", "create-owner", "create-user", "list-codes",
+    for name in ("new-secret", "init-db", "create-owner", "create-user",
                  "reset-owner-password", "register-assets", "gmail-connect", "sync-inbox", "followups",
                  "backup", "purge-places"):
         sub.add_parser(name)
-    nc = sub.add_parser("new-code")
-    nc.add_argument("--email", required=True)
-    nc.add_argument("--days", type=int, default=None)
-    sub.add_parser("revoke-code").add_argument("code_id", type=int)
+    sub.add_parser("set-password").add_argument("--email", required=True)
     sub.add_parser("deactivate").add_argument("--email", required=True)
     au = sub.add_parser("audit")
     au.add_argument("--limit", type=int, default=50)
@@ -212,21 +202,20 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
     elif a.cmd == "create-user":
         owner = _owner(s, c)
         roles = [r["code"] for r in c.execute("SELECT code FROM roles WHERE code!='owner'")]
-        email = input("New user's email: ")
-        _, t = auth.create_user(c, s, owner, email=email, full_name=input("Full name: "),
-                                role_code=input(f"Role {roles}: ").strip())
-        _show_code(email, t)
-    elif a.cmd == "new-code":
+        email = input("New user's email (their username): ")
+        name = input("Full name (as in the email signature): ")
+        title = input("Job title (as in the email signature): ")
+        role = input(f"Role {roles}: ").strip()
+        print("Their password:")
+        auth.create_user(c, s, owner, email=email, full_name=name, role_code=role, password=_new_password(),
+                         job_title=title)
+        print(f"User created: {email}. They log in with this email and the password you just set.")
+    elif a.cmd == "set-password":
         owner = _owner(s, c)
-        _show_code(a.email, auth.issue_token(c, s, owner, user_id=_user_id(c, a.email), ttl_days=a.days))
-    elif a.cmd == "list-codes":
-        for t in auth.list_tokens(c, _owner(s, c)):
-            state = "used" if t["used_at"] else "revoked" if t["revoked_at"] else "unused"
-            print(f"{t['id']:>4}  {t['email']:<32} {t['purpose']:<15} {t['token_prefix']}…  {state:<8}"
-                  f" expires {t['expires_at']}")
-    elif a.cmd == "revoke-code":
-        auth.revoke_token(c, s, _owner(s, c), a.code_id)
-        print(f"Code {a.code_id} cancelled.")
+        uid = _user_id(c, a.email)
+        print(f"New password for {a.email}:")
+        auth.set_password(c, s, owner, uid, _new_password())
+        print(f"Password set. {a.email} is logged out everywhere and logs in with the new password.")
     elif a.cmd == "deactivate":
         owner = _owner(s, c)
         auth.set_active(c, s, owner, _user_id(c, a.email), False)

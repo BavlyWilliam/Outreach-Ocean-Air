@@ -16,9 +16,12 @@ from app import audit, auth, outreach_control
 from app.config import ConfigError, get_settings
 from app.db import connect, migrate
 from app.rbac import Perm
-from ui import admin_page, catalogue_page, commercial_page, leads_page, outreach_page, today_page
+from app import today as today_mod
+from ui import admin_page, catalogue_page, commercial_page, leads_page, outreach_page, theme, today_page
+from ui.common import pretty_df
 
-st.set_page_config(page_title="Ocean Air B2B", page_icon="🌍", layout="wide")
+st.set_page_config(page_title="Ocean Air B2B", page_icon=theme.page_icon(), layout="wide")
+theme.apply()
 
 
 @st.cache_resource
@@ -54,86 +57,66 @@ def _user() -> auth.CurrentUser | None:
 
 
 def login_page() -> None:
-    st.title("Ocean Air B2B")
-    st.caption(f"Environment: {settings.app_env}")
-    tab_login, tab_code = st.tabs(["Log in", "First time or reset password"])
-    with tab_login:
-        with st.form("login"):
-            email = st.text_input("Email")
-            password = st.text_input("Password", type="password")
-            if st.form_submit_button("Log in"):
-                try:
-                    st.session_state["sid"] = auth.login(conn, settings, email=email,
-                                                         password=password)
-                    st.rerun()
-                except auth.AuthError as e:
-                    st.error(str(e))
-    with tab_code:
-        st.write("Use the one-time code you received from the System Owner to choose "
-                 "your password. The code works once.")
-        with st.form("redeem"):
-            email = st.text_input("Email", key="r_email")
-            code = st.text_input("One-time code", placeholder="OA-XXXX-XXXX-XXXX-XXXX-XXXX")
-            pw1 = st.text_input("New password", type="password",
-                                help="At least 12 characters, with upper case, lower case and a digit.")
-            pw2 = st.text_input("Repeat new password", type="password")
-            if st.form_submit_button("Set password and log in"):
-                if pw1 != pw2:
-                    st.error("Passwords do not match.")
-                else:
-                    try:
-                        st.session_state["sid"] = auth.redeem_token(
-                            conn, settings, email=email, code=code, new_password=pw1)
-                        st.rerun()
-                    except (auth.AuthError, ValueError) as e:
-                        st.error(str(e))
+    _, middle, _ = st.columns([1, 1.15, 1])
+    with middle:
+        _login_forms()
+        st.html('<div class="oa-login-foot">Ocean Air Travels · internal use only</div>')
 
 
-def _remember_code(email: str, t: auth.IssuedToken) -> None:
-    """Keep the new code on screen (top of the page) until the owner says it is copied.
-    Only its fingerprint is stored, so once hidden it can't be shown again."""
-    st.session_state["new_code"] = (email, t)
-    st.rerun()
+def _login_forms() -> None:
+    theme.login_brand(settings)
+    with st.form("login"):
+        email = st.text_input("Email", placeholder="name@company.com")
+        password = st.text_input("Password", type="password")
+        if st.form_submit_button("Log in", type="primary", icon=":material/login:", width="stretch"):
+            try:
+                st.session_state["sid"] = auth.login(conn, settings, email=email, password=password)
+                st.rerun()
+            except auth.AuthError as e:
+                st.error(str(e))
+    st.caption("Forgot your password? The System Owner sets a new one in *Users and access*.")
 
 
-def _show_code(email: str, t: auth.IssuedToken) -> None:
-    st.toast(f"One-time code for {email} is ready at the top of this page.")
-    st.success(f"One-time code for {email}. Copy it now: once you hide it, it can't be shown again "
-               f"(issue a new one instead). Valid until {t.expires_at} UTC.")
-    st.code(t.plaintext)
-    st.caption("The app does not email it. Send it privately. They open the app, choose 'First time or reset "
-               "password', and enter their email, this code and a password of their choice.")
-    if st.button("I've copied it, hide the code"):
-        st.session_state.pop("new_code", None)
-        st.rerun()
+ROLES = ["sales_manager", "vp", "sales_agent", "viewer"]
+ROLE_HELP = ("sales_agent: drafts and sends their own approved emails, cannot approve. "
+             "sales_manager: also approves first-contact emails in their own language and discounts up to 15%.")
+PASSWORD_HELP = "At least 12 characters, with upper case, lower case and a digit."
 
 
 def users_and_access(user: auth.CurrentUser) -> None:
-    st.header("Users and access")
+    theme.page_header("Users and access", "Accounts, roles and passwords. Everyone logs in with their email "
+                      "and password. Only the System Owner sees this page.")
     if msg := st.session_state.pop("flash", None):
-        st.success(msg)
-    if "new_code" in st.session_state:
-        _show_code(*st.session_state["new_code"])
+        st.success(msg, icon=":material/check_circle:")
     users = conn.execute(
         "SELECT id, email, full_name, job_title, role_code, is_active,"
-        " CASE WHEN password_hash = '!' THEN 'waiting for activation' ELSE 'active login' END"
+        " CASE WHEN password_hash = '!' THEN 'no password yet' ELSE 'can log in' END"
         " AS login_status, created_at FROM users ORDER BY id").fetchall()
-    st.dataframe(pd.DataFrame([dict(r) for r in users]), hide_index=True)
+    st.dataframe(pretty_df(pd.DataFrame([dict(r) for r in users])), hide_index=True)
     others = [u for u in users if u["role_code"] != "owner"]
 
     with st.expander("Add a user"):
         with st.form("new_user", clear_on_submit=True):
-            email = st.text_input("Email")
-            name = st.text_input("Full name")
-            role = st.selectbox("Role", ["sales_manager", "vp", "sales_agent", "viewer"])
-            if st.form_submit_button("Create user and invitation code"):
-                try:
-                    _, t = auth.create_user(conn, settings, user, email=email, full_name=name,
-                                            role_code=role)
-                except Exception as e:  # show validation errors to the owner
-                    st.error(str(e))
+            c1, c2 = st.columns(2)
+            email = c1.text_input("Email (their username)")
+            name = c2.text_input("Full name (email signature)")
+            title = c1.text_input("Job title (email signature)", placeholder="B2B Partnerships")
+            role = c2.selectbox("Role", ROLES, help=ROLE_HELP)
+            pw1 = c1.text_input("Password", type="password", help=PASSWORD_HELP)
+            pw2 = c2.text_input("Repeat password", type="password")
+            if st.form_submit_button("Create user", type="primary", icon=":material/person_add:"):
+                if pw1 != pw2:
+                    st.error("Passwords do not match.")
                 else:
-                    _remember_code(email, t)
+                    try:
+                        auth.create_user(conn, settings, user, email=email, full_name=name, role_code=role,
+                                         password=pw1, job_title=title)
+                    except Exception as e:  # show validation errors to the owner
+                        st.error(str(e))
+                    else:
+                        st.session_state["flash"] = (f"User created: {email.strip()}. They log in with this "
+                                                     "email and the password you set.")
+                        st.rerun()
 
     with st.expander("Edit a user (name and job title in the email signature, role)"):
         target = st.selectbox("User", [u["email"] for u in users], key="edit_user")
@@ -141,13 +124,11 @@ def users_and_access(user: auth.CurrentUser) -> None:
         with st.form("edit_user_form"):
             name = st.text_input("Full name", value=row["full_name"])
             title = st.text_input("Job title", value=row["job_title"] or "")
-            roles = ["sales_manager", "vp", "sales_agent", "viewer"]
             role = None if row["role_code"] == "owner" else st.selectbox(
-                "Role", roles, index=roles.index(row["role_code"]) if row["role_code"] in roles else 0,
-                help="sales_agent: drafts and sends their own approved emails, cannot approve. "
-                     "sales_manager: also approves first-contact emails in their own language and discounts up to 15%.")
+                "Role", ROLES, index=ROLES.index(row["role_code"]) if row["role_code"] in ROLES else 0,
+                help=ROLE_HELP)
             st.caption("Emails are signed: name · job title · OceanAir Travels · Dubai, UAE.")
-            if st.form_submit_button("Save"):
+            if st.form_submit_button("Save", type="primary", icon=":material/save:"):
                 try:
                     auth.update_profile(conn, settings, user, row["id"], full_name=name, job_title=title)
                     if role and role != row["role_code"]:
@@ -159,39 +140,43 @@ def users_and_access(user: auth.CurrentUser) -> None:
                     st.rerun()
 
     if others:
-        with st.expander("New code (invitation or forgotten password)"):
-            target = st.selectbox("User", [u["email"] for u in others if u["is_active"]],
-                                  key="code_user")
-            if st.button("Issue one-time code"):
-                uid = next(u["id"] for u in others if u["email"] == target)
-                _remember_code(target, auth.issue_token(conn, settings, user, user_id=uid))
+        with st.expander("Set a new password (first password or forgotten one)"):
+            st.caption("The user is logged out everywhere and a lock-out after wrong passwords is cleared. "
+                       "Your own password: python -m app.cli reset-owner-password")
+            with st.form("set_password", clear_on_submit=True):
+                target = st.selectbox("User", [u["email"] for u in others], key="pw_user")
+                pw1 = st.text_input("New password", type="password", help=PASSWORD_HELP)
+                pw2 = st.text_input("Repeat new password", type="password")
+                if st.form_submit_button("Set password", type="primary", icon=":material/key:"):
+                    if pw1 != pw2:
+                        st.error("Passwords do not match.")
+                    else:
+                        uid = next(u["id"] for u in others if u["email"] == target)
+                        try:
+                            auth.set_password(conn, settings, user, uid, pw1)
+                        except Exception as e:  # show validation errors to the owner
+                            st.error(str(e))
+                        else:
+                            st.session_state["flash"] = f"New password set for {target}."
+                            st.rerun()
 
         with st.expander("Activate or deactivate a user"):
             target = st.selectbox("User", [u["email"] for u in others], key="act_user")
             row = next(u for u in others if u["email"] == target)
             if row["is_active"]:
-                if st.button("Deactivate now (logs them out immediately)"):
+                if st.button("Deactivate now (logs them out immediately)", key=theme.DANGER + "deactivate",
+                             icon=":material/block:"):
                     auth.set_active(conn, settings, user, row["id"], False)
                     st.rerun()
-            elif st.button("Reactivate"):
+            elif st.button("Reactivate", type="primary", icon=":material/restart_alt:"):
                 auth.set_active(conn, settings, user, row["id"], True)
                 st.rerun()
 
-    st.subheader("One-time codes")
-    tokens = auth.list_tokens(conn, user)
-    st.dataframe(pd.DataFrame([dict(t) for t in tokens]), hide_index=True)
-    unused = [t["id"] for t in tokens if not t["used_at"] and not t["revoked_at"]]
-    if unused:
-        tid = st.selectbox("Unused code id", unused)
-        if st.button("Cancel this code"):
-            auth.revoke_token(conn, settings, user, int(tid))
-            st.rerun()
-
 
 def audit_page() -> None:
-    st.header("Audit log")
+    theme.page_header("Audit log", "The latest 500 recorded actions: who did what, and when (UTC).")
     rows = audit.recent(conn, 500)
-    st.dataframe(pd.DataFrame([dict(r) for r in rows]), hide_index=True)
+    st.dataframe(pretty_df(pd.DataFrame([dict(r) for r in rows]), values=False), hide_index=True)
 
 
 PAGES = [
@@ -216,16 +201,30 @@ def main() -> None:
     if not user:
         login_page()
         return
-    st.sidebar.write(f"**{user.full_name}**  \n{user.email}  \nRole: {user.role_code}")
-    st.sidebar.caption(f"Environment: {settings.app_env} · sending: {settings.outbound_mode}")
-    if outreach_control.status(conn):
-        st.sidebar.error("All outreach is stopped (see Today).")
     allowed = [(label, render) for label, perm, render in PAGES if perm is None or user.can(perm)]
-    label = st.sidebar.radio("Go to", [p[0] for p in allowed])
-    if st.sidebar.button("Log out"):
-        auth.logout(conn, settings, st.session_state.pop("sid"))
-        st.rerun()
+    labels = [p[0] for p in allowed]
+    st.session_state["_oa_pages"] = labels           # lets "Open <page>" buttons check the user's menu
+    if st.session_state.get(theme.NAV_KEY) not in labels:
+        st.session_state.pop(theme.NAV_KEY, None)
+    theme.sidebar_brand()
+    theme.nav_css(labels, {"Today": _today_count(user)})
+    with st.sidebar:
+        if outreach_control.status(conn):
+            st.error("All outreach is stopped (see Today).", icon=":material/pan_tool:")
+        label = st.radio("Go to", labels, key=theme.NAV_KEY, label_visibility="collapsed", width="stretch")
+        theme.user_card(user, settings)
+        if st.button("Log out", icon=":material/logout:", width="stretch"):
+            auth.logout(conn, settings, st.session_state.pop("sid"))
+            st.rerun()
     dict(allowed)[label](user)
+
+
+def _today_count(user: auth.CurrentUser) -> int:
+    """How many things wait for this user (the number on Today in the menu). Never blocks the page."""
+    try:
+        return today_mod.total(today_mod.build(conn, user))
+    except Exception:  # a count is a convenience; the Today page shows any real problem
+        return 0
 
 
 main()

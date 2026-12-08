@@ -1,11 +1,11 @@
-"""Password hashing, token generation and token hashing.
+"""Password hashing and login-session hashing.
 
 * Passwords: scrypt (memory-hard, in Python's standard library) with a random
   salt per user. Slow on purpose, so stolen hashes are expensive to crack.
-* Invitation codes (100 bits) and session ids (256 bits) come from the OS
-  random generator. Because they are already high-entropy, a keyed hash (HMAC-SHA256 with a
-  server-side secret, the "pepper") is enough: a stolen database alone
-  cannot be used to check guesses, and lookups stay fast and indexable.
+* Session ids (256 bits) come from the OS random generator. Because they are
+  already high-entropy, a keyed hash (HMAC-SHA256 with a server-side secret,
+  the "pepper", TOKEN_PEPPER in .env) is enough: a stolen database alone
+  cannot be used to log in, and lookups stay fast and indexable.
 """
 from __future__ import annotations
 
@@ -15,8 +15,6 @@ import hmac
 import secrets
 
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
-TOKEN_PREFIX = "OA"  # makes leaked tokens easy to spot in logs or secret scanners
-_TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I confusion
 MIN_PASSWORD_LENGTH = 12
 
 
@@ -48,21 +46,6 @@ def check_password_strength(password: str) -> None:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
     if password.lower() == password or password.upper() == password or not any(c.isdigit() for c in password):
         raise ValueError("Password must mix upper case, lower case and digits.")
-
-
-def new_token() -> str:
-    """A one-time invitation code such as OA-7KQ2-M9XD-4RTW-PZ3H-8NCV.
-
-    100 bits of randomness: far beyond guessing, especially as each code
-    works once, expires, and failed attempts lock the account.
-    """
-    groups = ["".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(4)) for _ in range(5)]
-    return "-".join([TOKEN_PREFIX, *groups])
-
-
-def normalise_token(value: str) -> str:
-    """Accept codes typed in lower case or with spaces instead of dashes."""
-    return "-".join(value.strip().upper().replace(" ", "-").split("-")).replace("--", "-")
 
 
 def new_session_id() -> str:

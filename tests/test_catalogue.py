@@ -120,10 +120,10 @@ def test_partner_prices_hidden_from_viewers(conn, settings, owner):
     catalogue.add_price(conn, settings, owner, pid, catalogue.PriceIn(
         price_type="partner", amount="300", currency="AED", source_ref="deal",
         partner_company_id=_company(conn)))
-    uid, code = auth.create_user(conn, settings, owner, email="v@example.com", full_name="V",
-                                 role_code="viewer")
-    viewer = auth.current_user(conn, settings, auth.redeem_token(
-        conn, settings, email="v@example.com", code=code.plaintext, new_password="ViewerPassw0rd!"))
+    auth.create_user(conn, settings, owner, email="v@example.com", full_name="Viewer", role_code="viewer",
+                     password="ViewerPassw0rd!")
+    viewer = auth.current_user(conn, settings, auth.login(
+        conn, settings, email="v@example.com", password="ViewerPassw0rd!"))
     assert catalogue.list_prices(conn, viewer, pid) == []
     assert len(catalogue.list_prices(conn, owner, pid)) == 1
 

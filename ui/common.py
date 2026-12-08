@@ -1,6 +1,8 @@
 """Small helpers shared by the Streamlit pages."""
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 import streamlit as st
 
@@ -9,12 +11,59 @@ from app.config import Settings
 LANG_NAMES = {"es": "Spanish", "it": "Italian", "en": "English", "ar": "Arabic"}
 MARKETS = {"ES_LATAM": "Spanish-speaking", "IT": "Italy", "UAE": "UAE"}
 
+# Display only: database column names and values made readable in tables.
+_COLUMN_NAMES = {"id": "ID", "grp": "Group", "pax": "Guests", "ai_generated": "AI draft", "role_code": "Role",
+                 "is_active": "Active", "phone_e164": "Phone", "whatsapp_opt_in": "WhatsApp opt-in",
+                 "required_level": "Approval level", "draft_message_id": "Draft ID"}
+_WORDS = {"id": "ID", "url": "URL", "ai": "AI", "utc": "UTC", "csv": "CSV", "llm": "LLM", "whatsapp": "WhatsApp",
+          "linkedin": "LinkedIn", "gmail": "Gmail", "b2b": "B2B", "en": "English"}
+_ISO_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")
+_CODE = re.compile(r"^[a-z]+(_[a-z]+)+$")   # first_contact, changes_requested, travel_agency
+
+
+def _column_label(name: str) -> str:
+    if name in _COLUMN_NAMES:
+        return _COLUMN_NAMES[name]
+    if not re.fullmatch(r"[a-z0-9_]+", name):
+        return name[:1].upper() + name[1:]          # already written for people: "started (UTC)"
+    base = re.sub(r"_(code|iso2|e164)$", "", name)
+    words = [_WORDS.get(w, w) for w in base.split("_") if w]
+    text = " ".join(words) or name
+    return text[:1].upper() + text[1:]
+
+
+def _cell(v):
+    if isinstance(v, str):
+        if _ISO_TIME.match(v):
+            return f"{v[:10]} {v[11:16]}"           # 2026-12-07T17:51:05Z -> 2026-12-07 17:51 (UTC)
+        if _CODE.match(v):
+            return v.replace("_", " ")
+    return v
+
+
+def pretty_df(df: pd.DataFrame, *, values: bool = True) -> pd.DataFrame:
+    """Readable column names, short UTC timestamps, codes without underscores, "—" for empty text.
+    values=False renames the columns only (the audit log keeps exact codes and seconds)."""
+    df = df.copy()
+    for col in df.columns if values else ():
+        s = df[col]
+        if s.dtype == object or pd.api.types.is_string_dtype(s.dtype):   # pandas 3 stores text as "str"
+            df[col] = s.map(_cell).where(s.notna(), "—")
+    labels, seen = [], set()
+    for col in df.columns:
+        label = _column_label(str(col))
+        label = label if label not in seen else str(col)   # never create two columns with the same name
+        seen.add(label)
+        labels.append(label)
+    df.columns = labels
+    return df
+
 
 def table(rows, empty: str = "Nothing here yet.") -> None:
     if not rows:
-        st.info(empty)
+        st.info(empty, icon=":material/inbox:")
         return
-    st.dataframe(pd.DataFrame([dict(r) for r in rows]), hide_index=True)
+    st.dataframe(pretty_df(pd.DataFrame([dict(r) for r in rows])), hide_index=True)
 
 
 def run_action(fn, success: str | None = None, rerun: bool = True):
@@ -34,7 +83,7 @@ def run_action(fn, success: str | None = None, rerun: bool = True):
 def flash() -> None:
     msg = st.session_state.pop("flash", None)
     if msg:
-        st.success(msg)
+        st.success(msg, icon=":material/check_circle:")
 
 
 def model(settings: Settings, tier: str = "main"):

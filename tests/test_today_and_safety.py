@@ -15,9 +15,9 @@ AGENT_PW = "ItalianSell3r!"
 def italian(conn, s, team):
     """The Italian seller account (a sales agent), owner of Italian leads."""
     owner, _ = team
-    uid, tok = auth.create_user(conn, s, owner, email="seller.it@example.com", full_name="Italian Seller",
-                                role_code="sales_agent")
-    sid = auth.redeem_token(conn, s, email="seller.it@example.com", code=tok.plaintext, new_password=AGENT_PW)
+    uid = auth.create_user(conn, s, owner, email="seller.it@example.com", full_name="Italian Seller",
+                           role_code="sales_agent", password=AGENT_PW)
+    sid = auth.login(conn, s, email="seller.it@example.com", password=AGENT_PW)
     leads.set_language_owner(conn, s, owner, "it", uid)
     return auth.current_user(conn, s, sid)
 

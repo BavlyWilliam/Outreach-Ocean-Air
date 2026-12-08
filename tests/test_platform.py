@@ -41,8 +41,9 @@ def team(conn, s, owner, amira):
 
 @pytest.fixture
 def vp(conn, s, owner):
-    uid, tok = auth.create_user(conn, s, owner, email="vp@example.com", full_name="VP", role_code="vp")
-    sid = auth.redeem_token(conn, s, email="vp@example.com", code=tok.plaintext, new_password="VicePresid3nt!")
+    auth.create_user(conn, s, owner, email="vp@example.com", full_name="Vice President", role_code="vp",
+                     password="VicePresid3nt!")
+    sid = auth.login(conn, s, email="vp@example.com", password="VicePresid3nt!")
     return auth.current_user(conn, s, sid)
 
 
@@ -117,9 +118,9 @@ def test_detection_never_overrides_manual_language(conn, s, team):
 
 def test_sales_agent_sees_only_own_leads(conn, s, team):
     owner, _ = team
-    uid, tok = auth.create_user(conn, s, owner, email="agent@example.com", full_name="Agent",
-                                role_code="sales_agent")
-    sid = auth.redeem_token(conn, s, email="agent@example.com", code=tok.plaintext, new_password="AgentPassw0rd!")
+    auth.create_user(conn, s, owner, email="agent@example.com", full_name="Agent", role_code="sales_agent",
+                     password="AgentPassw0rd!")
+    sid = auth.login(conn, s, email="agent@example.com", password="AgentPassw0rd!")
     agent = auth.current_user(conn, s, sid)
     company(conn, s, owner)
     assert leads.list_companies(conn, agent) == []

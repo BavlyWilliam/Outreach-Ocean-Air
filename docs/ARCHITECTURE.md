@@ -56,7 +56,7 @@ app/cli.py ───────┘        │
 |---|---|
 | `app/config.py` | Settings from `.env`; refuses a weak pepper; refuses `OUTBOUND_MODE=live` outside prod |
 | `app/db.py`, `app/migrations/*.sql` | Connection, transactions, numbered migrations |
-| `app/auth.py`, `app/security.py`, `app/rbac.py` | Users, one-time codes, sessions, permissions per role |
+| `app/auth.py`, `app/security.py`, `app/rbac.py` | Users, passwords, sessions, permissions per role |
 | `app/audit.py` | Append-only audit log |
 | `app/catalogue.py`, `app/importers/` | Products, restaurants, menus, typed prices (public / reference / partner) |
 | `app/leads.py` | Companies, dedupe by domain, contacts, social links, suppression, language-based assignment (and moving a language's untouched work to a new owner), email-domain check (DNS only), CSV export with the reason each lead fits, **interactions** |
@@ -70,6 +70,7 @@ app/cli.py ───────┘        │
 | `app/messages.py`, `app/approvals.py` | Draft → submit → approve/reject/changes → execute → result; content hash; checks (incl. template leftovers, outside links, dead email domains); the assigned seller places the Gmail draft from their own mailbox |
 | `app/outreach_control.py` | The "stop all outreach" switch: anyone who can send stops it, only the owner resumes; every send path checks it |
 | `app/today.py`, `ui/today_page.py` | *Today*: what is waiting for each person and where to act |
+| `ui/theme.py`, `.streamlit/config.toml`, `assets/brand/` | Look and feel only (see *Interface conventions* below): theme colours, menu, page header, button roles, logo |
 | `app/mail.py` | Gmail provider, fake provider, HTML email with inline banners |
 | `app/inbox.py` | Reply sync (each mailbox reads only the threads it sent), rule-first classification, opt-outs, follow-up drafts |
 | `app/pricing.py` | Quotations, discount requests and authority |
@@ -77,6 +78,17 @@ app/cli.py ───────┘        │
 | `app/assets.py` | Creative asset registry and approval |
 | `app/reports.py` | Funnels and revenue by market, country, language, user, source, channel |
 | `app/backup.py` | Online SQLite backups |
+
+## Interface conventions
+
+Presentation only: nothing below changes a rule or a permission.
+
+* **Theme** in `.streamlit/config.toml`: Ocean Air blue `#0097CA` (from the logo) as the accent, navy `#0B2540` menu. Streamlit reads it when the app is started from the project folder. Logos in `assets/brand/` (committed; `assets/source/` is not).
+* **Menu**: still one sidebar radio (key `nav`) whose options are the page labels in `ui/streamlit_app.PAGES`. `theme.NAV` gives each label its group (Workspace, Sales, Products, Insights, Admin) and icon; a new page needs an entry there (a test checks it). Group labels are placed by position, so they follow the role's menu.
+* **Page header**: every page starts with `theme.page_header(title, one-line purpose, chips)`; sections inside a page use `theme.section(...)`.
+* **Buttons**: `type="primary"` (filled blue) for the main action of a card or form, at most one per group; default (outlined) for the rest; destructive actions (reject, cancel, archive, deactivate, suppress, stop) get a key starting with `theme.DANGER` and show in red. Icons are Material Symbols (`icon=":material/check:"`), not emoji.
+* **Tables**: always through `ui.common.table()` or `pretty_df()`: readable column names, `YYYY-MM-DD HH:MM` (UTC) times, "—" for empty text. Display only; the data is unchanged.
+* **Today**: each section is a card with its count and an *Open <page>* button that switches the menu (`theme.open_page_button`).
 
 ## Approval matrix (owner decisions, 2026-12-01)
 
@@ -89,13 +101,13 @@ app/cli.py ───────┘        │
 | Discount above 15 % | VP only (none yet: requests wait) | same |
 | Issue a quotation | System Owner (or a VP) | `pricing.approve_quote` |
 | Catalogue item, creative asset for outreach | System Owner | `catalogue`, `assets` |
-| Users, codes, roles | System Owner only | `auth` |
+| Users, passwords, roles | System Owner only | `auth` |
 
 The System Owner is the technical administrator and has **no discount authority**. The AI approves nothing. **Any edit after approval withdraws the approval** (content hash), for messages and quotations.
 
 ## Data model (main tables)
 
-* Access: `users`, `roles`, `access_tokens` (one-time codes, hashed), `sessions`, `audit_log`
+* Access: `users`, `roles`, `access_tokens` (one-time codes: unused since 2026-12-08, kept for history), `sessions`, `audit_log`
 * Markets and languages: `languages`, `markets`, `countries` (country → market, never language), `language_owners`
 * Catalogue: `destinations`, `destination_regions`, `products`, `product_components`, `product_prices`, `restaurants`, `menu_categories`, `menu_items`
 * Leads: `companies` (country and preferred language are separate fields), `contacts`, `social_profiles`, `company_sources` (every sighting: source URLs, reason, new or known), `discovery_runs`, `discovery_usage`, `discovery_pauses`, `discovery_cache`, `research_pages`, `company_research`, `product_matches`, `suppression`
@@ -130,7 +142,7 @@ Email marketing law differs by country (Spain's LSSI, Italy's privacy code, GDPR
 
 | Concern | Approach |
 |---|---|
-| Login | Email + password; first password set with a one-time owner-issued code (100 bits, hashed, expiring, single use) |
+| Login | Email (the username) + password. The System Owner sets each user's password and resets forgotten ones; no invitation codes (owner decision 2026-12-08). Passwords stored as scrypt hashes; 5 wrong attempts lock the account for 15 minutes |
 | Passwords | scrypt, per-user salt |
 | Sessions | Random, stored hashed, expire, re-checked each request; deactivation ends them at once |
 | Brute force | 5 failures lock the account for 15 minutes |

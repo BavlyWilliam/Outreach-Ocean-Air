@@ -1,6 +1,7 @@
 """Lead discovery and companies."""
 from __future__ import annotations
 
+import html
 import json
 import tempfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from app.leads import CompanyIn, ContactIn
 from app.rbac import Perm
 from app.research import latest_research
 from app.web import PoliteFetcher
+from ui import theme
 from ui.common import LANG_NAMES, MARKETS, flash, model, run_action, table, users
 
 TYPES = discovery.COMPANY_TYPES
@@ -21,9 +23,13 @@ def _source_banner(conn, settings, code: str) -> str | None:
     """Show which source this tab uses, what it needs and costs. Returns why it cannot run, or None."""
     info = guard.SOURCES[code]
     reason = guard.readiness(conn, settings, code)
-    st.markdown(f"**Source: {info.label}** · Needs: {info.needs} · "
-                f"Key: {'not needed' if not info.billed else ('set' if guard.has_key(settings, code) else 'missing')} · "
-                f"Billing: {'required' if info.billed else 'not needed'}")
+    key_state = "not needed" if not info.billed else ("set" if guard.has_key(settings, code) else "missing")
+    st.html(f'<div class="oa-chips" style="margin:.2rem 0 .1rem">'
+            f'{theme.chip("Source: " + info.label, "brand", "database")}'
+            f'{theme.chip("Needs: " + info.needs, "", "checklist")}'
+            f'{theme.chip("Key: " + key_state, "bad" if key_state == "missing" else "", "key")}'
+            f'{theme.chip("Billing: " + ("required" if info.billed else "not needed"), "warn" if info.billed else "ok", "payments")}'
+            f'</div>')
     st.caption(info.cost)
     if reason:
         st.warning(reason)
@@ -31,12 +37,11 @@ def _source_banner(conn, settings, code: str) -> str | None:
 
 
 def discovery_page(conn, settings, user) -> None:
-    st.header("Lead discovery")
+    theme.page_header("Lead discovery", "Discovery finds CANDIDATES: a company, its own website, where it was found "
+                      "and why it may fit. It never sends anything. Research (Companies page) then verifies each "
+                      "candidate on its own website before any outreach. LinkedIn, Instagram, Facebook and Google "
+                      "Maps pages are never scraped: Google data comes only from the official APIs.")
     flash()
-    st.caption("Discovery finds CANDIDATES: a company, its own website, where it was found and why it may fit. "
-               "It never sends anything. Research (Companies page) then verifies each candidate on its own "
-               "website before any outreach. LinkedIn, Instagram, Facebook and Google Maps pages are never "
-               "scraped: Google data comes only from the official APIs.")
     if not user.can(Perm.DISCOVERY_RUN):
         st.warning("You cannot run searches.")
         return
@@ -51,7 +56,7 @@ def discovery_page(conn, settings, user) -> None:
         if user.can(Perm.SETTINGS_MANAGE):
             for code in ("openstreetmap", "gemini_search", "google_places"):
                 if guard.pause_of(conn, code) and st.button(f"Clear the pause on {guard.SOURCES[code].label}",
-                                                            key=f"unpause_{code}"):
+                                                            key=f"unpause_{code}", icon=":material/play_arrow:"):
                     run_action(lambda: guard.clear_pause(conn, settings, user, code), "Pause cleared.")
     tab_o, tab_g, tab_p, tab_csv, tab_manual = st.tabs(["OpenStreetMap (free)", "Google Search via Gemini (billed)",
                                                         "Google Places (billed)", "Import CSV (free)",
@@ -63,13 +68,13 @@ def discovery_page(conn, settings, user) -> None:
             st.caption("Travel agencies, tour operators and 4-5 star hotels that OpenStreetMap lists with a "
                        f"website. Data {discovery.OSM_ATTRIBUTION}: internal use only. A repeated search is "
                        "answered from the cache and works even when the source is paused or at its limit.")
-            c1, c2, c3, c4 = st.columns(4)
+            c1, c2, c3, c4 = st.columns(4, vertical_alignment="bottom")
             ctype = c1.selectbox("Company type", list(discovery.OSM_FILTERS), key="o_type")
             location = c2.text_input("City (local name: Milano, Ciudad de México)", "Madrid", key="o_loc")
             country = c3.text_input("Country code", "ES", max_chars=2, key="o_cc")
             language = c4.selectbox("Language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="o_lang")
             limit = st.slider("How many new companies at most", 1, hi, min(10, hi), key="o_lim")
-            if st.form_submit_button("Search OpenStreetMap"):
+            if st.form_submit_button("Search OpenStreetMap", type="primary", icon=":material/search:"):
                 with st.spinner("Asking OpenStreetMap…"):
                     run_action(lambda: discovery.run_osm_search(
                         conn, settings, user, discovery.overpass_client(), company_type=ctype, location=location,
@@ -88,7 +93,8 @@ def discovery_page(conn, settings, user) -> None:
             limit = st.slider("How many companies", 1, min(hi, 20), min(5, hi), key="g_lim")
             force = st.checkbox("Run again anyway if this exact search ran recently (spends another search)",
                                 key="g_force")
-            if st.form_submit_button("Search Google via Gemini", disabled=bool(blocked)):
+            if st.form_submit_button("Search Google via Gemini", disabled=bool(blocked), type="primary",
+                                     icon=":material/search:"):
                 with st.spinner("Searching Google…"):
                     run_action(lambda: discovery.run_gemini_search(
                         conn, settings, user, discovery.gemini_grounded_transport(settings), company_type=ctype,
@@ -97,7 +103,7 @@ def discovery_page(conn, settings, user) -> None:
     with tab_p:
         blocked = _source_banner(conn, settings, "google_places")
         with st.form("places"):
-            c1, c2, c3, c4 = st.columns(4)
+            c1, c2, c3, c4 = st.columns(4, vertical_alignment="bottom")
             ctype = c1.selectbox("Company type", TYPES, key="p_type")
             location = c2.text_input("City", "Milano", key="p_loc")
             language = c3.selectbox("Language", list(LANG_NAMES), format_func=LANG_NAMES.get, key="p_lang")
@@ -105,18 +111,21 @@ def discovery_page(conn, settings, user) -> None:
             limit = st.slider("How many companies", 1, min(hi, 20), min(10, hi), key="p_lim")
             force = st.checkbox("Run again anyway if this exact search ran recently (spends another request)",
                                 key="p_force")
-            if st.form_submit_button("Search Google Places", disabled=bool(blocked)):
+            if st.form_submit_button("Search Google Places", disabled=bool(blocked), type="primary",
+                                     icon=":material/search:"):
                 with st.spinner("Asking Google Places…"):
                     run_action(lambda: discovery.run_places_search(
                         conn, settings, user, discovery.places_client(settings), company_type=ctype,
                         location=location, language=language, region_code=region.upper() or None, limit=limit,
                         force=force), "Places search finished. Open the run below to see the candidates.")
     with tab_csv:
-        st.markdown("**Source: CSV import** · Needs: nothing · Key: not needed · Billing: not needed")
+        st.html(f'<div class="oa-chips" style="margin:.2rem 0 .6rem">{theme.chip("Source: CSV import", "brand", "database")}'
+                f'{theme.chip("Needs: nothing", "", "checklist")}{theme.chip("Key: not needed", "", "key")}'
+                f'{theme.chip("Billing: not needed", "ok", "payments")}</div>')
         st.write("Columns: " + ", ".join(discovery.CSV_COLUMNS) + " (only `name` is required).")
         label = st.text_input("Where is this list from?", "FITUR 2027 exhibitors")
         up = st.file_uploader("CSV file", type=["csv"])
-        if up and st.button("Import"):
+        if up and st.button("Import", type="primary", icon=":material/upload_file:"):
             tmp = Path(tempfile.mkdtemp()) / "leads.csv"
             tmp.write_bytes(up.getvalue())
             r = run_action(lambda: discovery.import_csv(conn, settings, user, tmp, source_label=label), rerun=False)
@@ -127,16 +136,16 @@ def discovery_page(conn, settings, user) -> None:
     with tab_manual, st.form("manual"):
         name = st.text_input("Company name")
         site = st.text_input("Website")
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3 = st.columns(3, vertical_alignment="bottom")
         country = c1.text_input("Country code (ES, MX, IT, AE…)", max_chars=2)
         ctype = c2.selectbox("Type", TYPES, key="m_type")
         language = c3.selectbox("Preferred language", [None, *LANG_NAMES], format_func=lambda l: LANG_NAMES.get(l, "unknown"))
-        if st.form_submit_button("Add company"):
+        if st.form_submit_button("Add company", type="primary", icon=":material/add_business:"):
             run_action(lambda: leads.create_company(conn, settings, user, CompanyIn(
                 name=name, website=site or None, country_iso2=country.upper() or None, company_type_code=ctype,
                 preferred_language=language)), "Company added.")
 
-    st.subheader("Recent searches")
+    theme.section("Recent searches", "the last 20, newest first")
     runs = conn.execute("SELECT id, source, query, status, found, created, duplicates, skipped, units,"
                         " from_cache, started_at, error, search_entry_point FROM discovery_runs"
                         " ORDER BY id DESC LIMIT 20").fetchall()
@@ -159,7 +168,8 @@ def discovery_page(conn, settings, user) -> None:
 
 
 def companies_page(conn, settings, user) -> None:
-    st.header("Companies")
+    theme.page_header("Companies", "Every prospect and partner. Filter the list, then open a company to research it, "
+                      "add contacts, draft outreach and record what happened.")
     flash()
     c1, c2, c3, c4 = st.columns(4)
     market = c1.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "All"))
@@ -168,27 +178,32 @@ def companies_page(conn, settings, user) -> None:
                           format_func=lambda s: s or "All")
     people = users(conn)
     assigned = c3.selectbox("Assigned to", [None, *people], format_func=lambda u: people.get(u, "Anyone"))
-    search = c4.text_input("Search")
+    search = c4.text_input("Search", placeholder="Name or website")
     rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search)
     table(rows, "No companies yet. Use Lead discovery.")
-    e1, e2 = st.columns(2)
-    e1.download_button("Download all companies with the reason each one fits (CSV)",
+    actions = st.container(horizontal=True)
+    pending = [r["id"] for r in rows if r["status"] in ("new",)]
+    if pending and user.can(Perm.LEADS_EDIT) and actions.button(
+            f"Research the {min(len(pending), 5)} newest new leads", type="primary", icon=":material/manage_search:"):
+        _research(conn, settings, user, pending[:5])
+    actions.download_button("Download all companies with the reason each one fits (CSV)",
                        leads.export_csv(leads.export_rows(conn, user)).encode("utf-8-sig"),
                        file_name="ocean_air_companies.csv", mime="text/csv",
-                       help="Internal use only. Lists built from OpenStreetMap must not be published.")
-    if user.can(Perm.LEADS_EDIT) and e2.button("Check contacts' email domains (DNS only, nothing is sent)"):
+                       help="Internal use only. Lists built from OpenStreetMap must not be published.",
+                       icon=":material/download:")
+    if user.can(Perm.LEADS_EDIT) and actions.button("Check contacts' email domains (DNS only, nothing is sent)",
+                                                    icon=":material/dns:"):
         r = run_action(lambda: leads.check_email_domains(conn), rerun=False)
         if r is not None:
             st.success(f"Checked: {r['ok']} accept email, {r['no_mail'] + r['no_domain']} do not, "
                        f"{r['unknown']} could not be checked.")
-    pending = [r["id"] for r in rows if r["status"] in ("new",)]
-    if pending and user.can(Perm.LEADS_EDIT) and st.button(f"Research the {min(len(pending), 5)} newest new leads"):
-        _research(conn, settings, user, pending[:5])
     if not rows:
         return
+    st.divider()
     labels = {f"{r['id']} · {r['name']} ({r['status']})": r["id"] for r in rows}
     cid = labels[st.selectbox("Open a company", list(labels))]
-    company_detail(conn, settings, user, cid)
+    with st.container(border=True, key=f"company_panel_{cid}"):
+        company_detail(conn, settings, user, cid)
 
 
 def _research(conn, settings, user, ids: list[int]) -> None:
@@ -207,12 +222,19 @@ def _research(conn, settings, user, ids: list[int]) -> None:
 
 def company_detail(conn, settings, user, cid: int) -> None:
     c = leads.get_company(conn, user, cid)
-    st.subheader(c["name"])
-    st.write(f"**{c['status']}** · {c['company_type_code'] or '?'} · {c['country_iso2'] or '?'} {c['city'] or ''}"
-             f" · market {c['market_code'] or '?'} · language **{LANG_NAMES.get(c['preferred_language'], '?')}**"
-             f" ({c['language_source']}) · score {c['score'] if c['score'] is not None else '–'}")
-    if c["website"]:
-        st.write(c["website"])
+    tone = {"qualified": "brand", "contacted": "brand", "replied": "ok", "negotiating": "ok", "partner": "ok",
+            "not_fit": "bad", "do_not_contact": "bad"}.get(c["status"], "")
+    site = (f'<a href="{html.escape(c["website"])}" target="_blank" rel="noopener">{html.escape(c["website"])}</a>'
+            if c["website"] else "")
+    st.html(f'<div class="oa-card-title" style="font-size:1.45rem">{html.escape(c["name"])}</div>'
+            f'<div class="oa-chips" style="margin:.5rem 0 .2rem">'
+            f'{theme.chip(c["status"].replace("_", " "), tone, "flag")}'
+            f'{theme.chip((c["company_type_code"] or "?").replace("_", " "), "", "storefront")}'
+            f'{theme.chip(((c["country_iso2"] or "?") + " " + (c["city"] or "")).strip(), "", "location_on")}'
+            f'{theme.chip("market " + (c["market_code"] or "?"), "", "public")}'
+            f'{theme.chip(LANG_NAMES.get(c["preferred_language"], "?") + " (" + str(c["language_source"]) + ")", "brand", "translate")}'
+            f'{theme.chip("score " + (str(c["score"]) if c["score"] is not None else "–"), "", "star")}'
+            f'</div><div class="oa-where" style="margin-top:.35rem">{site}</div>')
     t_over, t_contacts, t_out, t_time = st.tabs(["Overview", "Contacts and social", "Draft outreach", "Timeline"])
     with t_over:
         if c["description"]:
@@ -229,21 +251,23 @@ def company_detail(conn, settings, user, cid: int) -> None:
         if c["score_json"]:
             with st.expander("Score breakdown"):
                 st.json(c["score_json"])
-        st.write("**Matched approved products**")
+        theme.section("Matched approved products")
         table(matching.stored_matches(conn, cid), "No approved products match yet (approve catalogue items first).")
-        b1, b2, b3 = st.columns(3)
-        if user.can(Perm.LEADS_EDIT) and b1.button("Research / refresh"):
+        b1, b2, b3 = st.columns(3, vertical_alignment="bottom")
+        if user.can(Perm.LEADS_EDIT) and b1.button("Research / refresh", icon=":material/refresh:"):
             _research(conn, settings, user, [cid])
         lang = b2.selectbox("Set language", list(LANG_NAMES), format_func=LANG_NAMES.get,
                             index=list(LANG_NAMES).index(c["preferred_language"]) if c["preferred_language"] in LANG_NAMES else 0)
-        if b2.button("Save language"):
+        if b2.button("Save language", icon=":material/translate:"):
             run_action(lambda: leads.set_language(conn, settings, user, cid, lang, source="manual"), "Language saved.")
         if user.can(Perm.LEADS_REASSIGN):
             people = users(conn)
             to = b3.selectbox("Assign to", list(people), format_func=people.get)
-            if b3.button("Reassign"):
+            if b3.button("Reassign", icon=":material/swap_horiz:"):
                 run_action(lambda: leads.reassign(conn, settings, user, cid, to), "Reassigned.")
-        if user.can(Perm.SUPPRESSION_MANAGE) and c["domain"] and st.button("Do not contact this company (suppress domain)"):
+        if user.can(Perm.SUPPRESSION_MANAGE) and c["domain"] and st.button(
+                "Do not contact this company (suppress domain)", key=f"{theme.DANGER}suppress{cid}",
+                icon=":material/block:"):
             run_action(lambda: leads.suppress(conn, settings, user, kind="domain", value=c["domain"], reason="manual"),
                        "Suppressed.")
     with t_contacts:
@@ -256,20 +280,21 @@ def company_detail(conn, settings, user, cid: int) -> None:
             email, phone = c1.text_input("Email"), c2.text_input("WhatsApp/phone (+country code)")
             src = st.text_input("Where was this published? (URL or 'business card at FITUR')")
             opt = st.checkbox("This person agreed to be contacted on WhatsApp")
-            if st.form_submit_button("Add contact"):
+            if st.form_submit_button("Add contact", type="primary", icon=":material/person_add:"):
                 run_action(lambda: leads.add_contact(conn, settings, user, cid, ContactIn(
                     full_name=name or None, job_title=title or None, email=email or None,
                     phone_e164=phone.replace(" ", "") or None, source_url=src or None, whatsapp_opt_in=opt)),
                     "Contact added.")
-        st.write("**Social profiles** (links only; open them yourself to check)")
+        theme.section("Social profiles", "links only; open them yourself to check")
         socials = conn.execute("SELECT id, platform, url, found_via, verified FROM social_profiles WHERE company_id=?",
                                (cid,)).fetchall()
         table(socials, "None found.")
         new = st.text_input("Add a LinkedIn / Instagram / Facebook link")
-        if new and st.button("Add link"):
+        if new and st.button("Add link", icon=":material/add_link:"):
             run_action(lambda: leads.add_social(conn, cid, new, "manual"), "Link added.")
         for sp in socials:
-            if not sp["verified"] and st.button(f"I checked {sp['platform']}: it is theirs", key=f"v{sp['id']}"):
+            if not sp["verified"] and st.button(f"I checked {sp['platform']}: it is theirs", key=f"v{sp['id']}",
+                                                icon=":material/verified:"):
                 run_action(lambda: leads.verify_social(conn, settings, user, sp["id"]), "Marked as verified.")
     with t_out:
         if not user.can(Perm.DRAFTS_CREATE):
@@ -286,12 +311,13 @@ def company_detail(conn, settings, user, cid: int) -> None:
                                         if c["preferred_language"] in LANG_NAMES else 0)
                 use_ai = st.checkbox("Write with AI (uses Gemini)", value=bool(settings.gemini_api_key))
                 extra = st.text_input("Anything the AI should focus on (optional)")
-                if st.form_submit_button("Create draft"):
+                if st.form_submit_button("Create draft", type="primary", icon=":material/edit_note:"):
                     run_action(lambda: drafting.draft_outreach(
                         conn, settings, user, model(settings) if use_ai else None, company_id=cid,
                         contact_id=contact, channel=channel, language=language, extra_instructions=extra),
                         "Draft created. Review it under Outreach → My drafts.")
             from app.messages import list_messages
+            theme.section("Messages for this company")
             table(list_messages(conn, user, company_id=cid), "No messages yet.")
     with t_time:
         if user.can(Perm.INTERACTIONS_LOG):
@@ -300,7 +326,7 @@ def company_detail(conn, settings, user, cid: int) -> None:
                 ch = c1.selectbox("What happened", ["phone", "meeting", "note", "whatsapp", "linkedin", "email"])
                 direction = c2.selectbox("Direction", ["internal", "inbound", "outbound"])
                 body = st.text_area("Summary")
-                if st.form_submit_button("Record"):
+                if st.form_submit_button("Record", type="primary", icon=":material/add_comment:"):
                     run_action(lambda: leads.log_interaction(conn, settings, user, company_id=cid, channel=ch,
                                                              direction=direction, body=body), "Recorded.")
         table(leads.timeline(conn, user, cid), "No interactions recorded yet.")

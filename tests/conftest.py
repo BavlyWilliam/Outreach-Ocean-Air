@@ -75,18 +75,12 @@ def owner(conn, settings):
 
 
 @pytest.fixture
-def amira_invite(conn, settings, owner):
+def amira_id(conn, settings, owner):
     return auth.create_user(conn, settings, owner, email="amira@example.com",
-                            full_name="Amira", role_code="sales_manager")
+                            full_name="Amira", role_code="sales_manager", password=AMIRA_PW)
 
 
 @pytest.fixture
-def amira_id(amira_invite):
-    return amira_invite[0]
-
-
-@pytest.fixture
-def amira(conn, settings, amira_invite):
-    sid = auth.redeem_token(conn, settings, email="amira@example.com",
-                            code=amira_invite[1].plaintext, new_password=AMIRA_PW)
+def amira(conn, settings, amira_id):
+    sid = auth.login(conn, settings, email="amira@example.com", password=AMIRA_PW)
     return auth.current_user(conn, settings, sid)

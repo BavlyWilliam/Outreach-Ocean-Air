@@ -9,16 +9,17 @@ from app import inbox, language, messages, outreach_control
 from app.config import PROJECT_ROOT
 from app.mail import gmail_token_path
 from app.rbac import Perm
+from ui import theme
 from ui.common import LANG_NAMES, flash, mail_provider, model, run_action, table
 
 
 def render(conn, settings, user) -> None:
-    st.header("Outreach")
+    connected = gmail_token_path(user.id).exists()
+    theme.page_header("Outreach", "Draft, approve and send: every message is approved before it reaches a partner.",
+                      theme.sending_chips(settings, connected))
     flash()
-    mode = settings.outbound_mode
-    st.caption(f"Sending mode: **{mode}**" + (f" — every email goes to {settings.test_email_address or '(set TEST_EMAIL_ADDRESS)'}"
-                                               if mode == "test" else " — emails go to the real partners")
-               + f" · Gmail {'connected' if gmail_token_path(user.id).exists() else 'not connected (python -m app.cli gmail-connect)'}")
+    if not connected:
+        st.caption("To connect Gmail, in the terminal: python -m app.cli gmail-connect")
     queue = messages.approval_queue(conn, user)
     mine = [q for q in queue if q["can_approve"]]
     t_appr, t_drafts, t_out, t_fu, t_sent = st.tabs([f"Approval centre ({len(mine)})", "My drafts", "Outbox",
@@ -36,8 +37,14 @@ def render(conn, settings, user) -> None:
 
 
 def _preview(conn, m) -> None:
-    st.write(f"**{m['channel']} · {m['kind']} · {LANG_NAMES.get(m['language_code'], m['language_code'])} · "
-             f"v{m['version']}**" + (" · AI draft" if m["ai_generated"] else ""))
+    chips = [theme.chip(m["channel"], "brand", {"email": "mail", "whatsapp": "chat", "linkedin": "work"}.get(
+                 m["channel"], "send")),
+             theme.chip(m["kind"].replace("_", " "), "", "label"),
+             theme.chip(LANG_NAMES.get(m["language_code"], m["language_code"]), "", "translate"),
+             theme.chip(f"v{m['version']}", "", "history")]
+    if m["ai_generated"]:
+        chips.append(theme.chip("AI draft", "warn", "auto_awesome"))
+    st.html(f'<div class="oa-chips" style="margin:0 0 .3rem">{"".join(chips)}</div>')
     contact = conn.execute("SELECT * FROM contacts WHERE id=?", (m["contact_id"],)).fetchone() if m["contact_id"] else None
     if contact:
         st.caption(f"To: {contact['full_name'] or ''} {contact['email'] or contact['phone_e164'] or ''}")
@@ -55,22 +62,23 @@ def _preview(conn, m) -> None:
 
 def approval_centre(conn, settings, user, queue) -> None:
     if not queue:
-        st.info("Nothing is waiting for approval.")
+        st.info("Nothing is waiting for approval.", icon=":material/task_alt:")
         return
     for q in queue:
-        with st.expander(f"#{q['id']} · {q['company']} · {q['kind']} · {q['language_code']} · by {q['author']}",
+        with st.expander(f"#{q['id']} · {q['company']} · {q['kind'].replace('_', ' ')} · "
+                         f"{LANG_NAMES.get(q['language_code'], q['language_code'])} · by {q['author']}",
                          expanded=q["can_approve"]):
             _preview(conn, q)
             if not q["can_approve"]:
                 st.info(q["why_not"])
                 continue
             comment = st.text_input("Comment (required to reject or request changes)", key=f"cm{q['id']}")
-            b1, b2, b3 = st.columns(3)
-            if b1.button("✅ Approve", key=f"ap{q['id']}"):
+            row = st.container(horizontal=True)
+            if row.button("Approve", key=f"ap{q['id']}", type="primary", icon=":material/check:"):
                 run_action(lambda: messages.approve(conn, settings, user, q["id"], comment), "Approved.")
-            if b2.button("↩ Request changes", key=f"rc{q['id']}"):
+            if row.button("Request changes", key=f"rc{q['id']}", icon=":material/undo:"):
                 run_action(lambda: messages.request_changes(conn, settings, user, q["id"], comment), "Sent back.")
-            if b3.button("✖ Reject", key=f"rj{q['id']}"):
+            if row.button("Reject", key=f"{theme.DANGER}rj{q['id']}", icon=":material/close:"):
                 run_action(lambda: messages.reject(conn, settings, user, q["id"], comment), "Rejected.")
 
 
@@ -80,7 +88,7 @@ def drafts(conn, settings, user) -> None:
                         + ("" if user.can(Perm.MESSAGES_APPROVE) else " AND m.created_by=?")
                         + " ORDER BY m.updated_at DESC", () if user.can(Perm.MESSAGES_APPROVE) else (user.id,)).fetchall()
     if not rows:
-        st.info("No drafts. Create one from a company page.")
+        st.info("No drafts. Create one from a company page.", icon=":material/edit_note:")
         return
     labels = {f"#{r['id']} · {r['company']} · {r['status']} · {r['channel']}": r for r in rows}
     m = labels[st.selectbox("Draft", list(labels))]
@@ -98,14 +106,19 @@ def drafts(conn, settings, user) -> None:
         body = st.text_area("Message", m["body"], height=260)
         chosen = st.multiselect("Banners (approved creative assets)", list(assets), default=[a for a in current if a in assets],
                                 format_func=assets.get) if m["channel"] == "email" else []
-        c1, c2 = st.columns(2)
-        if c1.form_submit_button("Save changes"):
+        row = st.container(horizontal=True)
+        with row:
+            save = st.form_submit_button("Save changes", icon=":material/save:")
+            submit = st.form_submit_button("Submit for approval", type="primary", icon=":material/send:")
+        if save:
             run_action(lambda: messages.edit(conn, settings, user, m["id"], subject=subject, body=body,
                                              asset_ids=chosen), "Saved as a new version.")
-        if c2.form_submit_button("Submit for approval"):
+        if submit:
             run_action(lambda: messages.submit(conn, settings, user, m["id"]), "Submitted for approval.")
-    _preview(conn, m)
-    if st.button("Cancel this draft", key=f"cx{m['id']}"):
+    theme.section("Preview")
+    with st.container(border=True):
+        _preview(conn, m)
+    if st.button("Cancel this draft", key=f"{theme.DANGER}cx{m['id']}", icon=":material/delete:"):
         run_action(lambda: messages.cancel(conn, settings, user, m["id"]), "Cancelled.")
     with st.expander("Version history"):
         table(conn.execute("SELECT version, subject, body, edited_at FROM message_versions WHERE message_id=?"
@@ -119,12 +132,12 @@ def outbox(conn, settings, user) -> None:
                         " WHERE m.status IN ('approved','failed')" + mine + " ORDER BY m.approved_at",
                         (user.id,) if mine else ()).fetchall()
     if not rows:
-        st.info("No approved messages waiting to be sent.")
+        st.info("No approved messages waiting to be sent.", icon=":material/outbox:")
         return
     paused = outreach_control.status(conn)
     if paused:
         st.error(f"All outreach is stopped ({paused['reason']}). Nothing can be placed in Gmail until the "
-                 "System Owner resumes it (Settings → Stop all outreach).")
+                 "System Owner resumes it (Settings → Stop all outreach).", icon=":material/pan_tool:")
     st.caption(f"Recorded by Ocean Air today: {messages.sent_today(conn, user.id)} of "
                f"{settings.daily_email_limit}. Gmail sends are manual and cannot be blocked by this app.")
     for m in rows:
@@ -141,9 +154,10 @@ def outbox(conn, settings, user) -> None:
                 continue
             if m["channel"] == "email":
                 if m["gmail_draft_id"]:
-                    st.link_button("Open Gmail draft", messages.gmail_draft_url(m["gmail_draft_id"]))
+                    st.link_button("Open Gmail draft", messages.gmail_draft_url(m["gmail_draft_id"]), type="primary",
+                                   icon=":material/open_in_new:")
                     st.caption("Review and send this message in Gmail. The app does not send it.")
-                    if st.button("Check whether it was sent", key=f"syncdraft{m['id']}"):
+                    if st.button("Check whether it was sent", key=f"syncdraft{m['id']}", icon=":material/sync:"):
                         found = run_action(
                             lambda: messages.confirm_gmail_sent(
                                 conn, settings, user, m["id"], mail_provider(settings, user.id)),
@@ -153,40 +167,42 @@ def outbox(conn, settings, user) -> None:
                             st.rerun()
                         elif found is False:
                             st.info("No matching sent email found yet. Send the draft in Gmail, then check again.")
-                elif st.button("Create Gmail draft", key=f"draftmail{m['id']}"):
+                elif st.button("Create Gmail draft", key=f"draftmail{m['id']}", type="primary",
+                               icon=":material/drafts:"):
                     run_action(lambda: messages.create_gmail_draft(
                         conn, settings, user, m["id"], mail_provider(settings, user.id)),
                         "Gmail draft created. Open it here, review it, and send it from Gmail.")
             else:
                 if m["channel"] == "whatsapp":
                     try:
-                        st.link_button("Open in WhatsApp", messages.whatsapp_link(conn, m["id"]))
+                        st.link_button("Open in WhatsApp", messages.whatsapp_link(conn, m["id"]), type="primary",
+                                       icon=":material/chat:")
                     except Exception as e:
                         st.error(str(e))
                 else:
                     st.code(m["body"])
                     st.caption("Copy this into LinkedIn yourself, then record it.")
                 note = st.text_input("Note (optional)", key=f"nt{m['id']}")
-                if st.button("I sent it", key=f"ms{m['id']}"):
+                if st.button("I sent it", key=f"ms{m['id']}", icon=":material/done_all:"):
                     run_action(lambda: messages.mark_sent_manually(conn, settings, user, m["id"], note), "Recorded.")
 
 
 def followups(conn, settings, user) -> None:
-    c1, c2 = st.columns(2)
-    if c1.button("Check inbox for replies"):
+    actions = st.container(horizontal=True)
+    if actions.button("Check inbox for replies", icon=":material/inbox:"):
         r = run_action(lambda: inbox.sync_replies(conn, settings, mail_provider(settings, user.id), model(settings, "light")),
                        rerun=False)
         if r:
             st.success(f"{r['new']} new replies ({r['unsubscribe']} opt-outs, {r['bounce']} bounces).")
-    if c2.button("Draft due follow-ups"):
+    if actions.button("Draft due follow-ups", type="primary", icon=":material/edit_note:"):
         r = run_action(lambda: inbox.run_due_follow_ups(conn, settings, user, model(settings)), rerun=False)
         if r:
             st.success(f"{r['drafted']} follow-up drafts created, {r['cancelled']} cancelled.")
-    st.write("**Scheduled follow-ups** (max two per first contact; they stop when the partner replies)")
+    theme.section("Scheduled follow-ups", "max two per first contact; they stop when the partner replies")
     table(conn.execute("SELECT f.id, c.name AS company, f.step, f.due_at, f.status, f.cancel_reason,"
                        " f.draft_message_id FROM follow_ups f JOIN messages m ON m.id=f.message_id"
                        " JOIN companies c ON c.id=m.company_id ORDER BY f.due_at").fetchall())
-    st.write("**Latest replies**")
+    theme.section("Latest replies")
     replies = conn.execute("SELECT i.id, c.name AS company, i.occurred_at, i.from_address, i.subject,"
                            " i.classification, i.classified_by FROM interactions i JOIN companies c"
                            " ON c.id=i.company_id WHERE i.direction='inbound' ORDER BY i.occurred_at DESC"
@@ -194,9 +210,9 @@ def followups(conn, settings, user) -> None:
     table(replies, "No replies yet.")
     if replies:
         ids = {r["id"]: f"{r['company']} · {r['subject']}" for r in replies}
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3 = st.columns(3, vertical_alignment="bottom")
         rid = c1.selectbox("Correct a classification", list(ids), format_func=ids.get)
         label = c2.selectbox("Label", ["interested", "info_request", "not_interested", "out_of_office",
                                        "unsubscribe", "other"])
-        if c3.button("Save label"):
+        if c3.button("Save label", icon=":material/save:"):
             run_action(lambda: inbox.classify_manually(conn, settings, user, rid, label), "Saved.")
