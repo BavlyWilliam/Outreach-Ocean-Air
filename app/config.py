@@ -94,6 +94,9 @@ class Settings(BaseModel):
     outbound_mode: Literal["test", "live"] = "test"
     daily_email_limit: int = Field(default=30, ge=1, le=500)
     followup_days: tuple[int, int] = (4, 10)
+    # After an approval, place the email straight in the assigned seller's Gmail Drafts
+    # (their own mailbox, never sent by the app). Off: the seller presses "Create Gmail draft".
+    auto_gmail_draft_on_approve: bool = True
     company_website: str = "https://oceanairtravels.com"
     session_ttl_minutes: int = Field(default=480, ge=5, le=24 * 60)
     discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
@@ -153,6 +156,7 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
         "daily_email_limit": int(os.getenv("DAILY_EMAIL_LIMIT", "30")),
         "followup_days": (int(days[0]), int(days[1])),
         "session_ttl_minutes": int(os.getenv("SESSION_TTL_MINUTES", "480")),
+        "auto_gmail_draft_on_approve": _env_bool("AUTO_GMAIL_DRAFT_ON_APPROVE", True),
     }
     values.update(overrides)
     try:

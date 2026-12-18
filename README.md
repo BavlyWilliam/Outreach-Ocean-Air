@@ -34,7 +34,7 @@ python -m app.cli new-secret        # first time only: paste the output after TO
 # .env is the only settings file. Also fill in GEMINI_API_KEY and TEST_EMAIL_ADDRESS there.
 python -m app.cli init-db           # creates or upgrades data\oceanair_dev.sqlite3
 python -m app.cli create-owner      # first time only: email + password
-python -m pytest                    # all tests should pass (153)
+python -m pytest                    # all tests should pass (172)
 python -m app.cli register-assets   # the 10 email banners
 streamlit run ui/streamlit_app.py   # opens http://localhost:8501
 ```

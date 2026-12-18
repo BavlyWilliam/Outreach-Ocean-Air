@@ -10,7 +10,7 @@ from app.config import PROJECT_ROOT
 from app.mail import gmail_token_path
 from app.rbac import Perm
 from ui import theme
-from ui.common import LANG_NAMES, flash, mail_provider, model, run_action, table
+from ui.common import LANG_NAMES, flash, mail_provider, model, report_auto_draft, run_action, table
 
 
 def render(conn, settings, user) -> None:
@@ -75,7 +75,10 @@ def approval_centre(conn, settings, user, queue) -> None:
             comment = st.text_input("Comment (required to reject or request changes)", key=f"cm{q['id']}")
             row = st.container(horizontal=True)
             if row.button("Approve", key=f"ap{q['id']}", type="primary", icon=":material/check:"):
-                run_action(lambda: messages.approve(conn, settings, user, q["id"], comment), "Approved.")
+                # Approve, then (AUTO_GMAIL_DRAFT_ON_APPROVE) place it in the seller's Gmail Drafts.
+                report_auto_draft(run_action(lambda: messages.approve_and_place_draft(
+                    conn, settings, user, q["id"], comment,
+                    provider_for=lambda uid: mail_provider(settings, uid)), rerun=False))
             if row.button("Request changes", key=f"rc{q['id']}", icon=":material/undo:"):
                 run_action(lambda: messages.request_changes(conn, settings, user, q["id"], comment), "Sent back.")
             if row.button("Reject", key=f"{theme.DANGER}rj{q['id']}", icon=":material/close:"):
@@ -151,6 +154,13 @@ def outbox(conn, settings, user) -> None:
             other = messages.sender_refusal(conn, user, m)
             if other:
                 st.info(other)
+                if (m["channel"] == "email" and not m["gmail_draft_id"] and m["status"] == "approved"
+                        and user.can(Perm.MESSAGES_APPROVE)
+                        and st.button(f"Put it in {m['seller']}'s Gmail drafts", key=f"autodraft{m['id']}",
+                                      icon=":material/drafts:")):
+                    report_auto_draft(messages.auto_gmail_draft(
+                        conn, settings, user, m["id"], lambda uid: mail_provider(settings, uid)),
+                        approved_text="Already approved.")
                 continue
             if m["channel"] == "email":
                 if m["gmail_draft_id"]:

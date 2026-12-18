@@ -84,6 +84,24 @@ def flash() -> None:
     msg = st.session_state.pop("flash", None)
     if msg:
         st.success(msg, icon=":material/check_circle:")
+    warn = st.session_state.pop("flash_warning", None)
+    if warn:
+        st.warning(warn, icon=":material/warning:")
+
+
+def report_auto_draft(result: dict | None, approved_text: str = "Approved.") -> None:
+    """Flash the outcome of an approval followed by the automatic Gmail draft, then rerun."""
+    if result is None:
+        return
+    if result["status"] == "created":
+        st.session_state["flash"] = f"{approved_text} {result['message']}"
+    elif result["status"] in ("skipped", "failed"):
+        st.session_state["flash"] = approved_text
+        st.session_state["flash_warning"] = (result["message"] + " Fix that, then press the button in "
+                                             "Outreach → Outbox to try again.")
+    else:
+        st.session_state["flash"] = approved_text
+    st.rerun()
 
 
 def model(settings: Settings, tier: str = "main"):

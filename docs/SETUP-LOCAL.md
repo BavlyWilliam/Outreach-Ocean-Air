@@ -36,7 +36,7 @@ TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com
 Check, then start (stop a running Streamlit with Ctrl+C first: settings are read at start):
 
 ```powershell
-python -m pytest                       # 153 passed
+python -m pytest                       # 172 passed
 streamlit run ui/streamlit_app.py
 ```
 

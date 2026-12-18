@@ -24,6 +24,7 @@ from .language import GUIDANCE
 from .leads import check_email_domains, get_company
 from .matching import COUNTRY_REGION, approved_restaurants, match_company, stored_matches
 from .messages import create as create_message
+from .rbac import Perm, role_permissions
 from .research import latest_research
 
 OCEAN_AIR_FACTS = [
@@ -156,18 +157,38 @@ def fit_line(destinations: list[str]) -> str:
     return "FIT: unknown. Do not say anything about which destinations they sell."
 
 
+def is_master_header(asset) -> bool:
+    """A language's master header banner (manifest slugs like 01-es-header-agencias)."""
+    return "-header-" in (asset["slug"] or "")
+
+
 def suggest_assets(conn: sqlite3.Connection, company: dict, language: str, limit: int = 1) -> list[int]:
-    """Approved creative assets in this language (or language-neutral) for the partner's regions."""
+    """Approved creative assets in this language (or language-neutral) for the partner's regions.
+    The language's approved master header comes first, so every first contact opens with it;
+    without one, the banner that best fits the partner's regions."""
     regions = set(company["destinations_of_interest"] or [])
-    rows = conn.execute("SELECT id, language_code, destinations_json FROM creative_assets WHERE"
+    rows = conn.execute("SELECT id, slug, language_code, destinations_json FROM creative_assets WHERE"
                         " status='approved' AND (language_code=? OR language_code IS NULL)",
                         (language,)).fetchall()
 
     def rank(r) -> tuple:
         overlap = len(regions & set(json.loads(r["destinations_json"])))
-        return (-(r["language_code"] == language), -overlap, r["id"])
+        same_language = r["language_code"] == language
+        return (-(same_language and is_master_header(r)), -same_language, -overlap, r["id"])
 
     return [r["id"] for r in sorted(rows, key=rank)[:limit]]
+
+
+def sender_name(conn: sqlite3.Connection, actor: CurrentUser, company: dict) -> str:
+    """The name the email is written in: the seller whose mailbox it goes out from
+    (the company's assigned seller), so the text and the signature agree even when
+    someone else, such as the System Owner, writes the draft."""
+    if company.get("assigned_user_id") and company["assigned_user_id"] != actor.id:
+        row = conn.execute("SELECT full_name, role_code, is_active FROM users WHERE id=?",
+                           (company["assigned_user_id"],)).fetchone()
+        if row and row["is_active"] and Perm.MESSAGES_SEND in role_permissions(row["role_code"]):
+            return row["full_name"]
+    return actor.full_name
 
 
 def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
@@ -186,7 +207,7 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
     contact = conn.execute("SELECT * FROM contacts WHERE id=?", (contact_id,)).fetchone() if contact_id else None
     if contact and contact["email"] and contact["mx_status"] is None:
         check_email_domains(conn, company_id=company_id)  # DNS only; the draft checks read the result
-    sender = actor.full_name
+    sender = sender_name(conn, actor, company)
     previous = conn.execute("SELECT subject, body FROM messages WHERE id=?", (follow_up_of,)).fetchone() \
         if follow_up_of else None
     if asset_ids is None and channel == "email" and kind == "first_contact":
@@ -241,4 +262,4 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
                           follow_up_of=follow_up_of, follow_up_step=follow_up_step)
 
 
-__all__ = ["draft_outreach", "suggest_assets", "listed_regions", "fit_line", "COUNTRY_REGION"]
+__all__ = ["draft_outreach", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]

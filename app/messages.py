@@ -11,7 +11,13 @@ Rules enforced here (not in the UI, not in AI prompts):
   * The "stop all outreach" switch (app/outreach_control.py) blocks every
     path that puts a message in front of a prospect.
   * A Gmail draft is created by the seller the company is assigned to, in
-    their own mailbox, so each language goes out from its own address.
+    their own mailbox, so each language goes out from its own address. With
+    AUTO_GMAIL_DRAFT_ON_APPROVE (default on) this happens right after approval,
+    whoever approves; if it cannot (no Gmail connected, a role that cannot
+    send), the approval stands and the seller can still press the button.
+  * A company gets one first contact. Another one blocks submission while the
+    first is waiting for approval, approved, in Gmail Drafts or sent; approval
+    and Gmail draft creation check it again (first_contact_clash).
   * Approval is tied to a hash of the exact content. Editing an approved or
     submitted message creates a new version and invalidates the approval.
   * Gmail draft creation re-checks the approval hash and suppression. In test
@@ -163,13 +169,38 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
     if channel == "linkedin" and kind == "first_contact" and len(body) > 300:
         add("linkedin_note", "warning", "LinkedIn connection notes are limited to about 300 characters.")
     if kind == "first_contact":
-        prior = conn.execute("SELECT COUNT(*) FROM messages WHERE company_id=? AND kind='first_contact'"
-                             " AND status IN ('sent','sending') AND id != coalesce(?, -1)",
-                             (company_id, message_id)).fetchone()[0]
-        if prior:
-            add("already_contacted", "error", "This company already received a first contact. "
-                                              "Write a follow-up or a reply instead.")
+        clash = first_contact_clash(conn, company_id, message_id)
+        if clash:
+            add(*clash)
     return out
+
+
+# A company gets one first contact. These are the other first contacts that block a new one:
+# already sent, or already on its way (waiting for approval, approved, in someone's Gmail Drafts).
+FIRST_CONTACT_SENT = ("sent", "sending")
+FIRST_CONTACT_UNDER_WAY = ("submitted", "approved", "failed")
+
+
+def first_contact_clash(conn: sqlite3.Connection, company_id: int, message_id: int | None = None,
+                        under_way: tuple[str, ...] = FIRST_CONTACT_UNDER_WAY) -> tuple[str, str, str] | None:
+    """(code, severity, message) if another first contact to this company is already sent
+    or under way (statuses in `under_way`), so this one would be a duplicate; else None."""
+    rows = conn.execute(
+        f"SELECT id, status, channel FROM messages WHERE company_id=? AND kind='first_contact'"
+        f" AND id != coalesce(?, -1) AND status IN ({','.join('?' * len(FIRST_CONTACT_SENT + under_way))})"
+        f" ORDER BY id", (company_id, message_id, *FIRST_CONTACT_SENT, *under_way)).fetchall()
+    sent = [r for r in rows if r["status"] in FIRST_CONTACT_SENT]
+    if sent:
+        return ("already_contacted", "error", f"This company already received a first contact (message "
+                                              f"#{sent[0]['id']}). Write a follow-up or a reply instead.")
+    if rows:
+        r = rows[0]
+        where = {"submitted": "is waiting for approval", "approved": "is approved (it may already be in "
+                 "Gmail Drafts)", "failed": "is approved but its sending failed"}.get(r["status"], r["status"])
+        return ("first_contact_under_way", "error",
+                f"Another first contact to this company (message #{r['id']}, {r['channel']}) {where}. "
+                "A company gets one first contact: cancel one of the two.")
+    return None
 
 
 def _has_errors(checks: list[dict]) -> bool:
@@ -318,6 +349,11 @@ def approve(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, me
         refusal = message_approval_refusal(conn, actor, m)
         if refusal:
             raise PermissionDenied(refusal)
+        if m["kind"] == "first_contact":
+            # Two first contacts submitted at once: the first one approved wins.
+            clash = first_contact_clash(conn, m["company_id"], message_id, under_way=("approved", "failed"))
+            if clash:
+                raise MessageError(clash[2])
         h = message_hash(conn, m)
         now = utcnow()
         conn.execute("UPDATE messages SET status='approved', approved_version=?, approved_hash=?,"
@@ -381,6 +417,17 @@ def _ready_to_execute(conn, settings, actor: CurrentUser, m) -> str | None:
     reason = require_not_contactable_reason(conn, m["company_id"], contact["email"] if contact else None)
     if reason:
         return reason
+    if m["kind"] == "first_contact":
+        # Last line of defence (e.g. two approved before this rule existed): never a second
+        # first contact in a Gmail mailbox or out of the door.
+        clash = first_contact_clash(conn, m["company_id"], m["id"], under_way=())
+        if clash:
+            return clash[2]
+        if conn.execute("SELECT 1 FROM messages WHERE company_id=? AND kind='first_contact' AND id != ?"
+                        " AND gmail_draft_id IS NOT NULL AND status IN ('approved','failed')",
+                        (m["company_id"], m["id"])).fetchone():
+            return ("Another first contact to this company is already in Gmail Drafts. "
+                    "A company gets one first contact: cancel one of the two.")
     if m["quote_id"]:
         from .pricing import quote_is_issuable
         return quote_is_issuable(conn, m["quote_id"])
@@ -492,6 +539,96 @@ def create_gmail_draft(conn: sqlite3.Connection, settings: Settings, actor: Curr
                   entity_type="message", entity_id=message_id,
                   details={"draft_id": draft_id, "to": to, "mode": settings.outbound_mode})
     return draft_id
+
+
+# --------------------------------------------------------------------------- Gmail draft on approval
+
+def mailbox_problem(conn: sqlite3.Connection, user_id: int | None, *,
+                    check_token: bool = True) -> str | None:
+    """Why approved emails cannot be placed in this user's Gmail Drafts, or None
+    if they can. Used after an approval and on Settings → Language owners."""
+    if user_id is None:
+        return "Nobody is assigned, so there is no seller mailbox to put the email in."
+    row = conn.execute("SELECT full_name, email, role_code, is_active FROM users WHERE id=?",
+                       (user_id,)).fetchone()
+    if not row:
+        return "That user no longer exists."
+    if not row["is_active"]:
+        return f"{row['full_name']} is deactivated."
+    if Perm.MESSAGES_SEND not in role_permissions(row["role_code"]):
+        return (f"{row['full_name']} has the role '{row['role_code']}', which cannot hold Gmail drafts. "
+                "Give them the sales manager or sales agent role (Users page), or pick another owner.")
+    if check_token:
+        from .mail import gmail_token_path
+        if not gmail_token_path(user_id).exists():
+            return (f"{row['full_name']} has not connected Gmail on this computer. In the terminal: "
+                    f"python -m app.cli gmail-connect (sign in as {row['email']}).")
+    return None
+
+
+def auto_gmail_draft(conn: sqlite3.Connection, settings: Settings, approver: CurrentUser,
+                     message_id: int, provider_for) -> dict:
+    """Right after an approval: place the email in the Gmail Drafts of the seller the
+    company is assigned to, exactly as if that seller had pressed "Create Gmail draft"
+    (their mailbox, their name and signature, banners, test-mode address).
+
+    Never raises and never undoes the approval. `provider_for(user_id)` returns that
+    seller's MailProvider. Returns {"status": created|skipped|failed|not_needed,
+    "message": str, "draft_id": str | None}."""
+    from .auth import _load_user
+    m = get(conn, message_id)
+    if m["channel"] != "email" or m["status"] != "approved":
+        return {"status": "not_needed", "message": "", "draft_id": None}
+    if m["gmail_draft_id"]:
+        return {"status": "not_needed", "message": "A Gmail draft already exists.",
+                "draft_id": m["gmail_draft_id"]}
+    seller_id = conn.execute("SELECT assigned_user_id FROM companies WHERE id=?",
+                             (m["company_id"],)).fetchone()["assigned_user_id"]
+    seller_row = conn.execute("SELECT full_name FROM users WHERE id=?", (seller_id,)).fetchone() \
+        if seller_id else None
+    seller_name = seller_row["full_name"] if seller_row else "the seller"
+
+    def _not_created(status: str, reason: str) -> dict:
+        text = f"Gmail draft not created: {reason}"
+        with transaction(conn):
+            conn.execute("UPDATE messages SET send_error=?, updated_at=? WHERE id=?",
+                         (text[:500], utcnow(), message_id))
+            audit.log(conn, "message.gmail_draft_auto_skipped", actor_user_id=approver.id,
+                      environment=settings.app_env, entity_type="message", entity_id=message_id,
+                      details={"seller_user_id": seller_id, "status": status, "reason": reason[:300]})
+        return {"status": status, "message": text, "draft_id": None}
+
+    problem = mailbox_problem(conn, seller_id, check_token=False)
+    if problem:
+        return _not_created("skipped", problem)
+    try:
+        provider = provider_for(seller_id)
+    except Exception as e:  # MailError (not connected, expired) or a network/auth error: approval stands
+        return _not_created("skipped", f"{seller_name}'s Gmail is not ready: {e}")
+    seller = _load_user(conn, seller_id)
+    try:
+        draft_id = create_gmail_draft(conn, settings, seller, message_id, provider)
+    except Exception as e:  # stop switch, changed content, Gmail refused ...: approval stands
+        # create_gmail_draft has already recorded a Gmail failure on the message.
+        return _not_created("failed", str(e))
+    with transaction(conn):
+        audit.log(conn, "message.gmail_draft_auto", actor_user_id=approver.id,
+                  environment=settings.app_env, entity_type="message", entity_id=message_id,
+                  details={"seller_user_id": seller_id, "draft_id": draft_id})
+    return {"status": "created", "draft_id": draft_id,
+            "message": f"Placed in {seller_name}'s Gmail Drafts"
+                       + (" (addressed to the test address)." if settings.outbound_mode == "test" else ".")}
+
+
+def approve_and_place_draft(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                            message_id: int, comment: str = "", *, provider_for) -> dict:
+    """Approve (raises if not allowed), then, if AUTO_GMAIL_DRAFT_ON_APPROVE is on,
+    place the email in the assigned seller's Gmail Drafts. The approval stands
+    even when the draft cannot be created; the result says why."""
+    approve(conn, settings, actor, message_id, comment)
+    if not settings.auto_gmail_draft_on_approve:
+        return {"status": "not_needed", "message": "", "draft_id": None}
+    return auto_gmail_draft(conn, settings, actor, message_id, provider_for)
 
 
 def confirm_gmail_sent(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,

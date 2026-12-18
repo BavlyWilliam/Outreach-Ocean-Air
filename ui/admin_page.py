@@ -116,6 +116,12 @@ def settings_page(conn, settings, user) -> None:
                     st.session_state["flash"] = (f"Saved. Moved {moved['companies']} companies and "
                                                  f"{moved['drafts']} drafts." if move else "Saved.")
                     st.rerun()
+            if r["user_id"] is not None:
+                # Approved emails in this language go to this person's Gmail Drafts.
+                problem = messages.mailbox_problem(conn, r["user_id"])
+                if problem:
+                    st.warning(f"Approved {LANG_NAMES.get(r['language_code'], r['language_code'])} emails "
+                               f"cannot reach a Gmail mailbox yet: {problem}", icon=":material/warning:")
     with t_terms:
         table(conn.execute("SELECT language_code, term_en, approved_term, note FROM terminology ORDER BY"
                            " language_code, term_en").fetchall())

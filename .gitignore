@@ -21,6 +21,7 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+data/secrets
 
 # Editors and OS
 .vscode/
