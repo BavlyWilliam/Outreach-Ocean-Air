@@ -1,12 +1,12 @@
 # Your setup: three accounts on your laptop
 
-The app runs only on your laptop for now (`APP_ENV=dev`, `OUTBOUND_MODE=test`). Three app accounts, each with one job:
+The app runs only on your laptop. During testing it ran with `APP_ENV=dev` and `OUTBOUND_MODE=test`; since going live (2026-12-20, §6) it runs with `APP_ENV=prod` and `OUTBOUND_MODE=live` on the same database. Three app accounts, each with one job:
 
 | App account | Role | Job | Gmail connected? |
 |---|---|---|---|
 | `bavlywilliamwork@gmail.com` | owner (System Owner) | Approves every message, manages users and settings, holds the stop switch. Sends no outreach. In test mode every Gmail draft is addressed here. | No (not needed) |
-| `m.desouki150@gmail.com` | sales_agent | Italian leads: drafts, submits, places its approved emails in its own Gmail and sends them from there. Cannot approve. | Yes |
-| `amira.ayman@oceanairtravels.com` | sales_manager | Amira, Operations Director. Spanish leads, the same way, from her company mailbox. May also approve Spanish first-contact emails without prices, and discounts up to 15 %. | Yes |
+| `m.desouki150@gmail.com` | sales_agent | "Testing account", used while testing. Owns no language since 2026-12-20, so no outreach goes out from it. Cannot approve. | Yes |
+| `amira.ayman@oceanairtravels.com` | sales_manager | Amira Elqadey, Operations Director. Owns every language, so every email goes out from her Ocean Air mailbox (Drafts, or sent by the app with live sending on). May also approve first-contact emails without prices in her languages, and discounts up to 15 %. | Yes |
 
 **No VP account (decided 2026-12-07).** The team's task is finding leads. The VP (Hamada) follows only closed deals and near-closed opportunities. Anything above Amira's authority, such as a discount over 15 %, she takes to him outside the app, and the app keeps it blocked.
 
@@ -36,7 +36,7 @@ TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com
 Check, then start (stop a running Streamlit with Ctrl+C first: settings are read at start):
 
 ```powershell
-python -m pytest                       # 172 passed
+python -m pytest                       # 187 passed
 streamlit run ui/streamlit_app.py
 ```
 
@@ -47,8 +47,8 @@ Log in as `bavlywilliamwork@gmail.com` with your usual password (forgotten: `pyt
 Everyone logs in with an email address and a password; you set the passwords (no invitation codes since 2026-12-08). During testing you use all three accounts yourself.
 
 1. *Users and access → Edit a user* → `m.desouki150@gmail.com`: it is still called "Amira Marmora" from testing. Enter the name and job title Italian prospects should see in the signature, role **sales_agent**, Save. Its password is the one set on 29 November; if unknown, *Set a new password*.
-2. *Add a user* → email `amira.ayman@oceanairtravels.com`, full name "Amira Ayman", job title (as in her signature), role **sales_manager**, a password of your choice → *Create user*. If the table already lists her with login status *no password yet* (made with a code that was never used), use *Set a new password* instead.
-3. *Settings → Language owners*, with the "also move…" box ticked: **Italian** → the Italian account, Save; **Spanish** → Amira Ayman, Save. On today's data that moves 21 Italian companies with 12 drafts and 18 Spanish companies with 8 drafts. Not-fit companies stay where they are. Draft #5 (Bravo Bike) stays too: it's Spanish, but the company is marked English. Cancel it.
+2. *Add a user* → email `amira.ayman@oceanairtravels.com`, full name "Amira Elqadey" (as she signs), job title (as in her signature), role **sales_manager**, a password of your choice → *Create user*. If the table already lists her with login status *no password yet* (made with a code that was never used), use *Set a new password* instead.
+3. *Settings → Language owners*, with the "also move…" box ticked: **Italian** → the Italian account, Save; **Spanish** → Amira Elqadey, Save. On today's data that moves 21 Italian companies with 12 drafts and 18 Spanish companies with 8 drafts. Not-fit companies stay where they are. Draft #5 (Bravo Bike) stays too: it's Spanish, but the company is marked English. Cancel it.
 
 ## 3. Gmail (once, then every 7 days)
 
@@ -76,6 +76,32 @@ One test run end to end, Italian:
 
 To stop everything at once: *Settings → Stop all outreach* (only the admin can resume).
 
-## Later: going live
+## 6. Going live (2026-12-20)
 
-When the tests look right, the switch is `APP_ENV=prod` and `OUTBOUND_MODE=live` (docs/SETUP-GOOGLE.md). `prod` uses its own empty database, so accounts, catalogue and leads are set up there again.
+Real addresses, the same database, and the owner's live-sending switch. In this order:
+
+1. Stop Streamlit (Ctrl+C). Back up the database **before** changing `.env`:
+   ```powershell
+   python -m app.cli backup
+   ```
+2. In `.env`, set these lines (change them if they are there, add them if not), and delete any `COMPANY_WEBSITE` line (no website under the signature):
+   ```
+   APP_ENV=prod
+   OUTBOUND_MODE=live
+   DATABASE_PATH=data/oceanair_dev.sqlite3
+   DAILY_EMAIL_LIMIT=100
+   ```
+   `prod` would otherwise open a new, empty database; `DATABASE_PATH` keeps the current one (users, leads, drafts, Gmail connections). Check:
+   ```powershell
+   python -m app.cli init-db     # must say: Database ready: ...\data\oceanair_dev.sqlite3 (environment: prod)
+   python -m pytest              # 187 passed (the tests never read .env)
+   streamlit run ui/streamlit_app.py
+   ```
+   If `init-db` says `oceanair_prod`, the `DATABASE_PATH` line is wrong: fix it before going on.
+3. *Users and access → Edit a user* → Amira: full name `Amira Elqadey`, Save. Her signature changes on every email from now on; her Gmail connection stays (it belongs to her account, not her name).
+4. *Settings → Live sending* → **Run the go-live clean-up**. It unlinks the [TEST] Gmail drafts from their approved emails and adds the banner to every unsent first contact that has none; the approved ones go back to the Approval centre. It lists which [TEST] drafts to delete.
+5. In Gmail, **delete** every draft whose subject starts with `[TEST →` (in m.desouki150's mailbox and in Amira's). Do not send them: they are addressed to you.
+6. First email, with no risk: *Outreach → Approval centre* → **Approve** one email. Open Amira's Gmail Drafts: it must be addressed to the real partner, no [TEST] in the subject, the banner on top, signed Amira Elqadey, no website line. That is exactly what the app sends.
+7. *Settings → Live sending* → tick the box → **Switch live sending ON**. From now on the Approval centre shows **Approve and send** next to **Approve**: tick the confirm box (it names the recipient and Amira's mailbox), then press it. Sent emails appear in *Outreach → Sent*, follow-ups are scheduled, and the company becomes *contacted*.
+
+Plain **Approve** still puts the email in Amira's Gmail Drafts. To stop sending from the app: *Settings → Live sending* → switch it off. To stop everything: *Settings → Stop all outreach*. Back to test mode: `APP_ENV=dev`, `OUTBOUND_MODE=test`, and remove the `DATABASE_PATH` line. Google ends Amira's Gmail connection every 7 days while the Google app is in *Testing*: when a send says her Gmail is not ready, run `python -m app.cli gmail-connect` as Amira.

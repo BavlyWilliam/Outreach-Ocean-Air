@@ -7,6 +7,8 @@ database file so test data can never leak into production.
 Outbound safety: OUTBOUND_MODE=test sends every email to TEST_EMAIL_ADDRESS
 only (the real recipient is shown in the subject). "live" is refused unless
 APP_ENV=prod, so a development copy can never email a real partner.
+Whether the app may send by itself (instead of only placing Gmail drafts) is a
+separate, owner-only switch kept in the database (app/outreach_control.py).
 """
 from __future__ import annotations
 
@@ -92,12 +94,12 @@ class Settings(BaseModel):
     gmail_client_secrets: Path = SECRETS_DIR / "gmail_client_secret.json"
     test_email_address: str = ""
     outbound_mode: Literal["test", "live"] = "test"
-    daily_email_limit: int = Field(default=30, ge=1, le=500)
+    daily_email_limit: int = Field(default=100, ge=1, le=500)   # emails per sending mailbox per day
     followup_days: tuple[int, int] = (4, 10)
     # After an approval, place the email straight in the assigned seller's Gmail Drafts
     # (their own mailbox, never sent by the app). Off: the seller presses "Create Gmail draft".
     auto_gmail_draft_on_approve: bool = True
-    company_website: str = "https://oceanairtravels.com"
+    company_website: str = ""        # COMPANY_WEBSITE: a link under the signature; empty = no link
     session_ttl_minutes: int = Field(default=480, ge=5, le=24 * 60)
     discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
 
@@ -138,9 +140,10 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
     days = os.getenv("FOLLOWUP_DAYS", "4,10").split(",")
     values = {
         "app_env": app_env,
-        "database_path": Path(
-            os.getenv("DATABASE_PATH") or DATA_DIR / f"oceanair_{app_env}.sqlite3"
-        ),
+        # DATABASE_PATH may be relative to the project folder (data/oceanair_dev.sqlite3),
+        # so prod can keep using the database the team already works in.
+        "database_path": _in_project(os.getenv("DATABASE_PATH")) if os.getenv("DATABASE_PATH")
+        else DATA_DIR / f"oceanair_{app_env}.sqlite3",
         "token_pepper": os.getenv("TOKEN_PEPPER", ""),
         "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
         "gemini_model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
@@ -153,7 +156,8 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
                                             or SECRETS_DIR / "gmail_client_secret.json"),
         "test_email_address": os.getenv("TEST_EMAIL_ADDRESS", ""),
         "outbound_mode": os.getenv("OUTBOUND_MODE", "test"),
-        "daily_email_limit": int(os.getenv("DAILY_EMAIL_LIMIT", "30")),
+        "daily_email_limit": int(os.getenv("DAILY_EMAIL_LIMIT", "100")),
+        "company_website": os.getenv("COMPANY_WEBSITE", "").strip(),
         "followup_days": (int(days[0]), int(days[1])),
         "session_ttl_minutes": int(os.getenv("SESSION_TTL_MINUTES", "480")),
         "auto_gmail_draft_on_approve": _env_bool("AUTO_GMAIL_DRAFT_ON_APPROVE", True),

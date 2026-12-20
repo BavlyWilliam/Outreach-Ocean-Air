@@ -22,6 +22,11 @@ Rules enforced here (not in the UI, not in AI prompts):
     submitted message creates a new version and invalidates the approval.
   * Gmail draft creation re-checks the approval hash and suppression. In test
     mode the draft is addressed to TEST_EMAIL_ADDRESS. The person sends it in Gmail.
+  * Live sending (owner only, 2026-12-20): while the owner's live-sending switch
+    is on, "Approve and send" sends the email at once from the assigned seller's
+    mailbox (Amira's Ocean Air Gmail), built exactly like the Gmail draft. Same
+    checks as a draft, plus the stop switch, the mailbox's own address and a
+    daily limit per mailbox (DAILY_EMAIL_LIMIT). A failed send keeps the approval.
   * WhatsApp and LinkedIn are sent by a person from their own app; the system
     gives the approved text (and a wa.me link) and records "sent" when told.
     WhatsApp first contact needs the contact's opt-in (WhatsApp Business policy).
@@ -476,6 +481,43 @@ def sender_refusal(conn: sqlite3.Connection, actor: CurrentUser, m) -> str | Non
             f"{row['full_name']} creates the Gmail draft. To send it yourself, reassign the company first.")
 
 
+def _addressing(settings: Settings, m, contact) -> tuple[str, str]:
+    """(to, subject). Test mode addresses everything to TEST_EMAIL_ADDRESS and names
+    the real recipient in the subject."""
+    if not contact or not contact["email"]:
+        raise MessageError("This email has no recipient address.")
+    real_to = contact["email"]
+    if settings.outbound_mode == "test":
+        if not settings.test_email_address:
+            raise MessageError("Test mode: set TEST_EMAIL_ADDRESS in .env first.")
+        return settings.test_email_address, f"[TEST → {real_to}] {m['subject']}"
+    return real_to, m["subject"]
+
+
+def _compose(conn: sqlite3.Connection, settings: Settings, sender: CurrentUser, m) -> OutgoingEmail:
+    """The email exactly as the prospect gets it: banners, body, the sender's name and
+    signature, the opt-out line. Used for Gmail drafts and for live sending alike."""
+    contact = conn.execute("SELECT * FROM contacts WHERE id=?", (m["contact_id"],)).fetchone() \
+        if m["contact_id"] else None
+    to, subject = _addressing(settings, m, contact)
+    assets = conn.execute("SELECT a.* FROM creative_assets a JOIN message_assets ma ON ma.asset_id=a.id"
+                          " WHERE ma.message_id=? ORDER BY a.id", (m["id"],)).fetchall()
+    if any(a["status"] != "approved" for a in assets):
+        raise MessageError("An attached creative asset is no longer approved.")
+    thread = m["thread_id"]
+    if not thread and m["follow_up_of"]:
+        thread = get(conn, m["follow_up_of"])["thread_id"]
+    cids = [(f"asset{a['id']}@oceanair", a["alt_text"] or a["title"]) for a in assets]
+    text, html_doc = render_email(body=m["body"], signature_lines=_signature(conn, sender),
+                                  opt_out=lang.opt_out_line(m["language_code"]), asset_cids=cids,
+                                  website=settings.company_website)
+    return OutgoingEmail(to=to, subject=subject, text=text, html=html_doc,
+                         from_name=f"{sender.full_name} · OceanAir Travels",
+                         inline_images=[(cid, asset_path(a["file_path"])) for (cid, _), a in zip(cids, assets)],
+                         thread_id=thread, rfc822_message_id=make_msgid(domain="oceanairtravels.com"),
+                         headers={"X-OceanAir-Local-Message-ID": str(m["id"])})
+
+
 def create_gmail_draft(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
                        message_id: int, provider: MailProvider) -> str:
     """Create an approved email as a Gmail draft; never sends it from the app."""
@@ -490,33 +532,8 @@ def create_gmail_draft(conn: sqlite3.Connection, settings: Settings, actor: Curr
             raise MessageError(refusal)
         if m["gmail_draft_id"]:
             raise MessageError("A Gmail draft is already linked. Open that draft in Gmail.")
-        contact = conn.execute("SELECT * FROM contacts WHERE id=?", (m["contact_id"],)).fetchone()
-        real_to = contact["email"]
-        if settings.outbound_mode == "test":
-            if not settings.test_email_address:
-                raise MessageError("Test mode: set TEST_EMAIL_ADDRESS in .env first.")
-            to = settings.test_email_address
-            subject = f"[TEST → {real_to}] {m['subject']}"
-        else:
-            to, subject = real_to, m["subject"]
-        assets = conn.execute("SELECT a.* FROM creative_assets a JOIN message_assets ma ON ma.asset_id=a.id"
-                              " WHERE ma.message_id=? ORDER BY a.id", (message_id,)).fetchall()
-        if any(a["status"] != "approved" for a in assets):
-            raise MessageError("An attached creative asset is no longer approved.")
-        thread = m["thread_id"]
-        if not thread and m["follow_up_of"]:
-            thread = get(conn, m["follow_up_of"])["thread_id"]
-
-    cids = [(f"asset{a['id']}@oceanair", a["alt_text"] or a["title"]) for a in assets]
-    text, html_doc = render_email(body=m["body"], signature_lines=_signature(conn, actor),
-                                  opt_out=lang.opt_out_line(m["language_code"]), asset_cids=cids,
-                                  website=settings.company_website)
-    rfc822_id = make_msgid(domain="oceanairtravels.com")
-    email = OutgoingEmail(to=to, subject=subject, text=text, html=html_doc,
-                          from_name=f"{actor.full_name} · OceanAir Travels",
-                          inline_images=[(cid, asset_path(a["file_path"])) for (cid, _), a in zip(cids, assets)],
-                          thread_id=thread, rfc822_message_id=rfc822_id,
-                          headers={"X-OceanAir-Local-Message-ID": str(message_id)})
+        email = _compose(conn, settings, actor, m)
+    to, rfc822_id = email.to, email.rfc822_message_id
     try:
         draft_id, thread_id = provider.create_draft(email)
     except (MailError, OSError) as e:
@@ -629,6 +646,154 @@ def approve_and_place_draft(conn: sqlite3.Connection, settings: Settings, actor:
     if not settings.auto_gmail_draft_on_approve:
         return {"status": "not_needed", "message": "", "draft_id": None}
     return auto_gmail_draft(conn, settings, actor, message_id, provider_for)
+
+
+# --------------------------------------------------------------------------- live sending
+
+def _seller_id(conn: sqlite3.Connection, m) -> int | None:
+    row = conn.execute("SELECT assigned_user_id FROM companies WHERE id=?", (m["company_id"],)).fetchone()
+    return row["assigned_user_id"] if row else None
+
+
+def _sending_refusal(conn: sqlite3.Connection, settings: Settings, m) -> str | None:
+    """Why the app may not send this email from its seller's mailbox right now (None = it may).
+    Everything except the approval itself, so "Approve and send" can refuse before approving."""
+    if m["channel"] != "email":
+        return "Only emails can be sent from the app."
+    if m["gmail_draft_id"]:
+        return ("This email is already in Gmail Drafts. Send it from Gmail, so it cannot go out twice.")
+    seller_id = _seller_id(conn, m)
+    problem = mailbox_problem(conn, seller_id, check_token=False)
+    if problem:
+        return problem
+    if sent_today(conn, seller_id) >= settings.daily_email_limit:
+        name = conn.execute("SELECT full_name FROM users WHERE id=?", (seller_id,)).fetchone()["full_name"]
+        return (f"{name}'s mailbox has reached today's limit of {settings.daily_email_limit} emails "
+                "(DAILY_EMAIL_LIMIT). Approve it to Gmail Drafts instead, or send it tomorrow.")
+    return None
+
+
+def delivery_preview(conn: sqlite3.Connection, settings: Settings, message_id: int) -> dict:
+    """Who an email would go to and from which mailbox, for the confirm box before sending.
+    {"to", "seller", "mailbox", "problem"}; problem is None when it can be sent now."""
+    m = get(conn, message_id)
+    seller_id = _seller_id(conn, m)
+    row = conn.execute("SELECT full_name, email FROM users WHERE id=?", (seller_id,)).fetchone() \
+        if seller_id else None
+    contact = conn.execute("SELECT * FROM contacts WHERE id=?", (m["contact_id"],)).fetchone() \
+        if m["contact_id"] else None
+    try:
+        to = _addressing(settings, m, contact)[0]
+    except MessageError as e:
+        return {"to": None, "seller": row["full_name"] if row else None,
+                "mailbox": row["email"] if row else None, "problem": str(e)}
+    return {"to": to, "seller": row["full_name"] if row else None, "mailbox": row["email"] if row else None,
+            "problem": _sending_refusal(conn, settings, m)}
+
+
+def send_from_app(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, message_id: int,
+                  provider_for) -> dict:
+    """Live sending: send an approved email now, from the mailbox of the seller the
+    company is assigned to (Amira's Ocean Air Gmail), exactly as its Gmail draft
+    would have looked. Owner only, only while live sending is on, never while
+    outreach is stopped, at most DAILY_EMAIL_LIMIT a day per mailbox.
+
+    Raises (MessageError, PermissionDenied, OutreachPaused, LiveSendingOff) when it
+    refuses before anything reaches Gmail. If Gmail refuses, the message becomes
+    'failed' (the approval stands, it can be retried) and MessageError is raised.
+    Returns {"status": "sent", "message", "external_id"}."""
+    from .auth import _load_user
+    actor.require(Perm.MESSAGES_SEND_DIRECT)
+    outreach_control.require_running(conn)
+    outreach_control.require_live_sending(conn)
+    m = get(conn, message_id)
+    refusal = _sending_refusal(conn, settings, m)
+    if refusal:
+        raise MessageError(refusal)
+    seller = _load_user(conn, _seller_id(conn, m))
+    try:
+        provider = provider_for(seller.id)
+    except Exception as e:  # not connected, expired, network: nothing was sent
+        raise MessageError(f"{seller.full_name}'s Gmail is not ready: {e}") from None
+    if (getattr(provider, "address", "") or "").lower() != seller.email.lower():
+        raise MessageError(f"The Gmail connected for {seller.full_name} is {provider.address}, not "
+                           f"{seller.email}. Reconnect it: python -m app.cli gmail-connect")
+    with transaction(conn):
+        m = get(conn, message_id)
+        refusal = _sending_refusal(conn, settings, m) or _ready_to_execute(conn, settings, seller, m)
+        if refusal:
+            raise MessageError(refusal)
+        email = _compose(conn, settings, seller, m)
+        before = m["status"]
+        conn.execute("UPDATE messages SET status='sending', updated_at=? WHERE id=?", (utcnow(), message_id))
+    try:
+        external_id, thread_id = provider.send(email)
+    except (MailError, OSError) as e:
+        with transaction(conn):
+            conn.execute("UPDATE messages SET status='failed', send_error=?, updated_at=? WHERE id=?",
+                         (f"Sending failed: {e}"[:500], utcnow(), message_id))
+            log_interaction(conn, settings, actor, company_id=m["company_id"], channel="system",
+                            direction="internal", body=f"Sending from {provider.address} failed: {e}",
+                            message_id=message_id, in_transaction=True)
+            audit.log(conn, "message.send_failed", actor_user_id=actor.id, environment=settings.app_env,
+                      entity_type="message", entity_id=message_id,
+                      details={"from": provider.address, "error": str(e)[:300], "was": before})
+        raise MessageError(f"Sending failed, nothing was sent: {e}") from None
+    except Exception:
+        # Anything unexpected: put the message back as it was, so it can be retried.
+        with transaction(conn):
+            conn.execute("UPDATE messages SET status=?, updated_at=? WHERE id=? AND status='sending'",
+                         (before, utcnow(), message_id))
+        raise
+
+    now = utcnow()
+    with transaction(conn):
+        conn.execute("UPDATE messages SET status='sent', sent_by=?, sent_at=?, sent_to=?, sent_from=?,"
+                     " external_id=?, thread_id=?, rfc822_message_id=?, send_error=NULL, updated_at=?"
+                     " WHERE id=?",
+                     (seller.id, now, email.to, provider.address, external_id, thread_id,
+                      email.rfc822_message_id, now, message_id))
+        _event(conn, message_id, "executed", actor, m["version"], m["approved_hash"],
+               comment=f"Sent by the app from {provider.address} to {email.to}.")
+        log_interaction(conn, settings, actor, company_id=m["company_id"], channel="email",
+                        direction="outbound", subject=email.subject, body=m["body"],
+                        contact_id=m["contact_id"], message_id=message_id, language=m["language_code"],
+                        external_id=external_id, thread_id=thread_id, from_address=provider.address,
+                        meta={"to": email.to, "mode": settings.outbound_mode, "sent_by_app": True},
+                        in_transaction=True)
+        if m["kind"] == "first_contact":
+            schedule_follow_ups(conn, settings, message_id, now)
+        if m["follow_up_of"]:
+            conn.execute("UPDATE follow_ups SET status='done' WHERE draft_message_id=?", (message_id,))
+        conn.execute("UPDATE companies SET status='contacted', updated_at=? WHERE id=? AND status IN"
+                     " ('new','researching','qualified')", (now, m["company_id"]))
+        _after_send(conn, m)
+        audit.log(conn, "message.sent_from_app", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="message", entity_id=message_id,
+                  details={"to": email.to, "from": provider.address, "seller_user_id": seller.id,
+                           "mode": settings.outbound_mode, "gmail_message_id": external_id})
+    return {"status": "sent", "external_id": external_id,
+            "message": f"Sent to {email.to} from {provider.address}."}
+
+
+def approve_and_send(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, message_id: int,
+                     comment: str = "", *, provider_for) -> dict:
+    """The owner's "Approve and send" (live sending on). Refuses, without approving, when the
+    email could not be sent anyway (switch off, outreach stopped, no seller mailbox, daily limit).
+    Otherwise approves, then sends from the seller's mailbox. If Gmail then refuses, the approval
+    stands: {"status": "failed", ...}; retry from the Outbox or put it in Gmail Drafts."""
+    actor.require(Perm.MESSAGES_SEND_DIRECT)
+    outreach_control.require_running(conn)
+    outreach_control.require_live_sending(conn)
+    m = get(conn, message_id)
+    refusal = _sending_refusal(conn, settings, m)
+    if refusal:
+        raise MessageError(refusal)
+    approve(conn, settings, actor, message_id, comment)
+    try:
+        return send_from_app(conn, settings, actor, message_id, provider_for)
+    except (MessageError, PermissionDenied, ValueError) as e:
+        return {"status": "failed", "external_id": None, "message": f"Approved, but not sent: {e}"}
 
 
 def confirm_gmail_sent(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,

@@ -26,7 +26,7 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli research --pending 10           research, score and match new leads
     python -m app.cli check-email-domains [--force]   do contacts' email domains accept mail? (DNS only)
     python -m app.cli export-leads leads.csv          every visible company with the reason it fits
-  Outreach (email is placed in Gmail Drafts; the user sends it manually)
+  Outreach (email goes to Gmail Drafts; with live sending on, the owner can also "Approve and send")
     python -m app.cli draft --company ID [--contact ID] [--channel email] [--no-ai]
     python -m app.cli gmail-connect                   connect YOUR Gmail (browser consent)
     python -m app.cli gmail-draft --message ID        create a Gmail draft from an approved email
@@ -35,6 +35,9 @@ Usage (from the project folder, with the virtual environment active):
   Safety
     python -m app.cli stop-outreach --reason "..."     nothing reaches a prospect until resumed
     python -m app.cli resume-outreach                 System Owner only
+  Going live (once, System Owner; also in the app: Settings → Live sending)
+    python -m app.cli reset-test-drafts               unlink [TEST] Gmail drafts from approved emails
+    python -m app.cli add-default-banners             banner on unsent first contacts that have none
   Operations
     python -m app.cli report [--by market|language|country|assigned_user|lead_source]
     python -m app.cli backup
@@ -113,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("new-secret", "init-db", "create-owner", "create-user",
                  "reset-owner-password", "register-assets", "gmail-connect", "sync-inbox", "followups",
-                 "backup", "purge-places"):
+                 "backup", "purge-places", "reset-test-drafts", "add-default-banners"):
         sub.add_parser(name)
     sub.add_parser("set-password").add_argument("--email", required=True)
     sub.add_parser("deactivate").add_argument("--email", required=True)
@@ -250,6 +253,21 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
         from . import outreach_control
         outreach_control.resume(c, s, _owner(s, c))
         print("Outreach resumed.")
+    elif a.cmd == "reset-test-drafts":
+        from . import live_prep
+        done = live_prep.reset_test_drafts(c, s, _owner(s, c))
+        for r in done:
+            print(f"  #{r['id']} {r['company']}: delete its [TEST] draft in {r['mailbox']}")
+        print(f"{len(done)} [TEST] Gmail drafts unlinked. Delete them in Gmail; do not send them.")
+    elif a.cmd == "add-default-banners":
+        from . import live_prep
+        r = live_prep.add_default_banners(c, s, _owner(s, c))
+        for x in r["added"]:
+            print(f"  #{x['id']} {x['company']}: {x['banner']}"
+                  + (" (back in the Approval centre)" if x["back_to_approval"] else ""))
+        for x in r["skipped"]:
+            print(f"  #{x['id']} {x['company']}: not changed, {x['reason']}")
+        print(f"Banner added to {len(r['added'])} emails.")
     elif a.cmd == "check-email-domains":
         from . import leads
         _user(s, c)

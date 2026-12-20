@@ -8,6 +8,23 @@ OWNER_PW = "OwnerPassw0rd!"
 AMIRA_PW = "AmiraPassw0rd!"
 
 
+_APP_ENV_VARS = ("APP_ENV", "DATABASE_PATH", "TOKEN_PEPPER", "OUTBOUND_MODE", "TEST_EMAIL_ADDRESS",
+                 "DAILY_EMAIL_LIMIT", "COMPANY_WEBSITE", "FOLLOWUP_DAYS", "SESSION_TTL_MINUTES",
+                 "AUTO_GMAIL_DRAFT_ON_APPROVE", "GMAIL_CLIENT_SECRETS", "GEMINI_API_KEY", "GEMINI_MODEL",
+                 "GEMINI_LIGHT_MODEL", "GEMINI_FALLBACK_MODELS", "GEMINI_SEARCH_MODEL", "GOOGLE_PLACES_API_KEY")
+
+
+@pytest.fixture(autouse=True)
+def _no_local_env(monkeypatch):
+    """Tests never read the developer's .env: on the go-live laptop it says APP_ENV=prod,
+    OUTBOUND_MODE=live and points DATABASE_PATH at the real database. Each test sets what it needs."""
+    import os
+    monkeypatch.setattr("app.config.load_dotenv", lambda *args, **kwargs: False)
+    for name in list(os.environ):
+        if name in _APP_ENV_VARS or name.startswith("DISCOVERY_"):
+            monkeypatch.delenv(name)
+
+
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
     """No test may reach the internet: every provider in the tests is a fake."""

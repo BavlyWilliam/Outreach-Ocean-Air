@@ -16,7 +16,7 @@ def render(conn, settings, user) -> None:
     sends_outreach = items["to_gmail"] or conn.execute(
         "SELECT 1 FROM language_owners WHERE user_id=?", (user.id,)).fetchone()
     chips = theme.sending_chips(settings, items["gmail_connected"] if user.can(Perm.MESSAGES_SEND) and sends_outreach
-                                else None)
+                                else None, outreach_control.live_sending(conn) is not None)
     theme.page_header("Today", "What needs you now, in one place. Each card says where to act.", chips)
     flash()
     paused_banner(conn, settings, user, items["paused"])

@@ -2,7 +2,7 @@
 
 An internal platform that finds B2B partners for Ocean Air on the internet (travel agencies, tour operators, DMCs, hotels and resorts, concierge services, corporate travel, event and conference organisers, cruise and shore-excursion operators), researches them, drafts personalised outreach in their language (Spanish, Italian, English, Arabic), routes every message, quotation and discount through human approval, and records every interaction to close partner and bulk deals.
 
-Three markets: **Spanish-speaking** (Amira's account and mailbox), **Italy** (the Italian seller account and its mailbox) and the **UAE** (shared), with a consolidated view. The System Owner approves and controls; each seller sends from their own Gmail. Who is who on your laptop: [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md).
+Three markets: **Spanish-speaking**, **Italy** and the **UAE**, with a consolidated view. The System Owner approves and controls. Each email goes out from the mailbox of the seller its lead is assigned to; since going live (2026-12-20) every language is assigned to Amira, so every email goes out from her Ocean Air mailbox. Who is who on your laptop: [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md).
 
 **Approval first:** nothing reaches anyone outside the company without the required human approval, and any edit after approval withdraws it.
 
@@ -19,6 +19,7 @@ Three markets: **Spanish-speaking** (Amira's account and mailbox), **Italy** (th
 | 7. Reporting | Pipelines per market and consolidated; funnels by country, language, user, source, channel; revenue | Done |
 | 8. Daily use and safety | *Today* page per person, one switch that stops all outreach, one mailbox per seller, template-leftover and outside-link checks, email-domain check (DNS only), lead export with the reason each fits | Done |
 | 9. Interface polish | Ocean Air theme (brand blue, navy menu, logo), grouped menu with icons and a count on *Today*, one page header everywhere, primary / secondary / danger buttons, cards, readable tables, branded login | Done |
+| 10. Going live | Owner-only **live sending** switch: *Approve* puts the email in Gmail Drafts, *Approve and send* sends it at once from the seller's mailbox (confirm box, daily limit per mailbox, stop switch still wins); go-live clean-up ([TEST] drafts unlinked, missing banners added); no website line under the signature by default; prod can keep the current database (`DATABASE_PATH`) | Done |
 
 Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **OpenStreetMap** and CSV imports. Optional with billing, off until enabled in `.env`: Google Search discovery via Gemini, Google Places (see [docs/DISCOVERY.md](docs/DISCOVERY.md) for limits and costs). Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
 
@@ -34,14 +35,14 @@ python -m app.cli new-secret        # first time only: paste the output after TO
 # .env is the only settings file. Also fill in GEMINI_API_KEY and TEST_EMAIL_ADDRESS there.
 python -m app.cli init-db           # creates or upgrades data\oceanair_dev.sqlite3
 python -m app.cli create-owner      # first time only: email + password
-python -m pytest                    # all tests should pass (172)
+python -m pytest                    # all tests should pass (187)
 python -m app.cli register-assets   # the 10 email banners
 streamlit run ui/streamlit_app.py   # opens http://localhost:8501
 ```
 
 ## Documentation
 
-* [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md): your setup now: three accounts, two seller mailboxes, step by step
+* [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md): your setup now: accounts, mailboxes, and the going-live steps
 * [docs/WORKFLOW.md](docs/WORKFLOW.md): the whole workflow in plain words, step by step, with a diagram
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it fits together, approval matrix, data model, compliance, security
 * [docs/DISCOVERY.md](docs/DISCOVERY.md): lead search sources, what each needs and costs, quota protection, example searches

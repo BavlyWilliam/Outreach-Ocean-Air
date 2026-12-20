@@ -246,14 +246,18 @@ def section(title: str, note: str = "") -> None:
             f'{html.escape(title)}</span>{n}</div>')
 
 
-def sending_chips(settings, gmail_connected: bool | None = None) -> list[str]:
-    """Chips for the sending mode and, when known, the user's Gmail connection."""
+def sending_chips(settings, gmail_connected: bool | None = None, live_sending: bool | None = None) -> list[str]:
+    """Chips for the sending mode, the owner's live-sending switch (when known) and,
+    when known, the user's Gmail connection."""
     out = []
     if settings.outbound_mode == "test":
         to = settings.test_email_address or "TEST_EMAIL_ADDRESS not set"
-        out.append(chip(f"Test mode · drafts go to {to}", "warn", "science"))
+        out.append(chip(f"Test mode · emails go to {to}", "warn", "science"))
     else:
         out.append(chip("Live mode · emails go to real partners", "bad", "public"))
+    if live_sending is not None:
+        out.append(chip("Live sending ON · “Approve and send” sends at once", "bad", "send") if live_sending
+                   else chip("Live sending off · approved emails go to Gmail Drafts", "", "drafts"))
     if gmail_connected is not None:
         out.append(chip("Gmail connected", "ok", "check_circle") if gmail_connected
                    else chip("Gmail not connected", "bad", "link_off"))
@@ -301,8 +305,8 @@ def user_card(user, settings) -> None:
     initials = "".join(w[0] for w in (user.full_name or user.email).split()[:2]).upper() or "?"
     role = ROLE_NAMES.get(user.role_code, user.role_code)
     env_tone = {"prod": "ok", "test": "", "dev": ""}.get(settings.app_env, "")
-    send = (chip("Test sending", "warn", "science") if settings.outbound_mode == "test"
-            else chip("Live sending", "bad", "public"))
+    send = (chip("Test mode", "warn", "science") if settings.outbound_mode == "test"
+            else chip("Live mode", "bad", "public"))
     st.html(f'<div class="oa-user"><div class="oa-avatar">{html.escape(initials)}</div><div>'
             f'<div class="oa-user-name">{html.escape(user.full_name or "")}</div>'
             f'<div class="oa-user-role">{html.escape(role)}</div>'

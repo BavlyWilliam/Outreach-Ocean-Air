@@ -104,6 +104,18 @@ def report_auto_draft(result: dict | None, approved_text: str = "Approved.") -> 
     st.rerun()
 
 
+def report_send(result: dict | None) -> None:
+    """Flash the outcome of "Approve and send" or "Send now", then rerun."""
+    if result is None:
+        return
+    if result["status"] == "sent":
+        st.session_state["flash"] = result["message"]
+    else:
+        st.session_state["flash_warning"] = (result["message"] + " It is in Outreach → Outbox: send it again "
+                                             "from there, or put it in Gmail Drafts.")
+    st.rerun()
+
+
 def model(settings: Settings, tier: str = "main"):
     """tier "light" for research and classification, "main" for drafting."""
     from app import llm

@@ -6,7 +6,7 @@ import json
 
 import streamlit as st
 
-from app import assets as assets_mod, leads, messages, reports
+from app import assets as assets_mod, leads, live_prep, messages, outreach_control, reports
 from app.config import PROJECT_ROOT
 from app.rbac import Perm
 from ui import theme
@@ -88,11 +88,13 @@ def assets_page(conn, settings, user) -> None:
 
 
 def settings_page(conn, settings, user) -> None:
-    theme.page_header("Settings", "Who owns each language, approved terminology, the do-not-contact list and the "
-                      "stop switch.")
+    theme.page_header("Settings", "Who owns each language, live sending, approved terminology, the do-not-contact "
+                      "list and the stop switch.")
     flash()
-    t_lang, t_terms, t_supp, t_stop = st.tabs(["Language owners", "Approved terminology", "Do-not-contact list",
-                                               "Stop all outreach"])
+    t_lang, t_live, t_terms, t_supp, t_stop = st.tabs(["Language owners", "Live sending", "Approved terminology",
+                                                       "Do-not-contact list", "Stop all outreach"])
+    with t_live:
+        live_sending_panel(conn, settings, user)
     with t_lang:
         st.caption("Who gets new leads by default, by the prospect's preferred language. Empty = shared pool "
                    "(the seller with the fewest open leads). Each seller's emails go out from their own Gmail. "
@@ -146,3 +148,58 @@ def settings_page(conn, settings, user) -> None:
     with t_stop:
         from ui.today_page import stop_switch
         stop_switch(conn, settings, user)
+
+
+def live_sending_panel(conn, settings, user) -> None:
+    """The owner's live-sending switch, the sending mailboxes and the one-off go-live clean-up."""
+    live = outreach_control.live_sending(conn)
+    st.caption("Off: approved emails go to the seller's Gmail Drafts and are sent from Gmail. On: the System Owner "
+               "also gets “Approve and send”, which sends the email at once from the seller's mailbox, after a "
+               "confirm box showing the recipient. The stop switch still wins. Every change is in the audit log.")
+    if settings.outbound_mode == "test":
+        st.warning(f"Test mode is on (OUTBOUND_MODE=test): everything goes to "
+                   f"{settings.test_email_address or 'TEST_EMAIL_ADDRESS'} with [TEST] in the subject. To email "
+                   "real partners set APP_ENV=prod, OUTBOUND_MODE=live and DATABASE_PATH=data/oceanair_dev.sqlite3 "
+                   "in .env, then restart the app.", icon=":material/science:")
+    if live:
+        st.error(f"Live sending is ON (switched on by {live['by']}, {live['since']}).", icon=":material/send:")
+    else:
+        st.info("Live sending is off: approved emails go to Gmail Drafts only.", icon=":material/drafts:")
+    theme.section("Sending mailboxes", f"the seller each lead is assigned to; at most {settings.daily_email_limit} "
+                                       "a day per mailbox (DAILY_EMAIL_LIMIT)")
+    owners = conn.execute("SELECT lo.language_code, u.id, u.full_name, u.email FROM language_owners lo"
+                          " JOIN users u ON u.id=lo.user_id ORDER BY lo.language_code").fetchall()
+    for r in owners:
+        problem = messages.mailbox_problem(conn, r["id"])
+        st.markdown(f"**{LANG_NAMES.get(r['language_code'], r['language_code'])}** · {html.escape(r['full_name'])} "
+                    f"&lt;{html.escape(r['email'])}&gt; · {messages.sent_today(conn, r['id'])} sent today"
+                    + (f" · :red[{html.escape(problem)}]" if problem else ""))
+    if not (user.can(Perm.SETTINGS_MANAGE) and user.can(Perm.MESSAGES_SEND_DIRECT)):
+        return
+    if live:
+        if st.button("Switch live sending off (Gmail Drafts only)", type="primary", icon=":material/drafts:"):
+            run_action(lambda: outreach_control.set_live_sending(conn, settings, user, False),
+                       "Live sending is off. Approved emails go to Gmail Drafts.")
+    else:
+        sure = st.checkbox("I understand: “Approve and send” emails real partners at once, from the seller's mailbox")
+        if st.button("Switch live sending ON", key=theme.DANGER + "live_on", icon=":material/send:", disabled=not sure):
+            run_action(lambda: outreach_control.set_live_sending(conn, settings, user, True),
+                       "Live sending is ON. “Approve and send” is now in the Approval centre.")
+    theme.section("Go-live clean-up", "once, after switching off test mode; safe to run again")
+    st.caption("Unlinks the [TEST] Gmail drafts made during testing from their approved emails, then puts the "
+               "banner a new email gets on every unsent first contact that has none. Approved emails that change "
+               "go back to the Approval centre. Back up first: python -m app.cli backup")
+    if st.button("Run the go-live clean-up", icon=":material/cleaning_services:",
+                 disabled=settings.outbound_mode == "test",
+                 help="Needs live mode (OUTBOUND_MODE=live): in test mode a new draft would be a [TEST] draft again."):
+        unlinked = run_action(lambda: live_prep.reset_test_drafts(conn, settings, user), rerun=False)
+        banners = run_action(lambda: live_prep.add_default_banners(conn, settings, user), rerun=False) \
+            if unlinked is not None else None
+        if unlinked is not None and banners is not None:
+            st.success(f"{len(unlinked)} [TEST] drafts unlinked. Banner added to {len(banners['added'])} emails "
+                       f"({sum(a['back_to_approval'] for a in banners['added'])} back in the Approval centre).")
+            if unlinked:
+                st.warning("Now delete these [TEST] drafts in Gmail. Do not send them: they are addressed to you.\n\n"
+                           + "\n".join(f"- #{r['id']} {r['company']}: in {r['mailbox']}" for r in unlinked))
+            for s in banners["skipped"]:
+                st.caption(f"#{s['id']} {s['company']}: {s['reason']}")

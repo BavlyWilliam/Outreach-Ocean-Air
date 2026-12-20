@@ -10,13 +10,15 @@ from app.config import PROJECT_ROOT
 from app.mail import gmail_token_path
 from app.rbac import Perm
 from ui import theme
-from ui.common import LANG_NAMES, flash, mail_provider, model, report_auto_draft, run_action, table
+from ui.common import (LANG_NAMES, flash, mail_provider, model, report_auto_draft, report_send, run_action,
+                       table)
 
 
 def render(conn, settings, user) -> None:
     connected = gmail_token_path(user.id).exists()
+    live = outreach_control.live_sending(conn) is not None
     theme.page_header("Outreach", "Draft, approve and send: every message is approved before it reaches a partner.",
-                      theme.sending_chips(settings, connected))
+                      theme.sending_chips(settings, connected, live))
     flash()
     if not connected:
         st.caption("To connect Gmail, in the terminal: python -m app.cli gmail-connect")
@@ -73,16 +75,41 @@ def approval_centre(conn, settings, user, queue) -> None:
                 st.info(q["why_not"])
                 continue
             comment = st.text_input("Comment (required to reject or request changes)", key=f"cm{q['id']}")
+            confirmed = _send_confirm(conn, settings, user, q, key=f"sc{q['id']}")
             row = st.container(horizontal=True)
-            if row.button("Approve", key=f"ap{q['id']}", type="primary", icon=":material/check:"):
+            if row.button("Approve", key=f"ap{q['id']}", type="primary", icon=":material/check:",
+                          help="Approve. The email goes to the seller's Gmail Drafts; it is sent from Gmail."):
                 # Approve, then (AUTO_GMAIL_DRAFT_ON_APPROVE) place it in the seller's Gmail Drafts.
                 report_auto_draft(run_action(lambda: messages.approve_and_place_draft(
+                    conn, settings, user, q["id"], comment,
+                    provider_for=lambda uid: mail_provider(settings, uid)), rerun=False))
+            if confirmed is not None and row.button(
+                    "Approve and send", key=f"{theme.DANGER}as{q['id']}", icon=":material/send:",
+                    disabled=not confirmed, help="Approve and send it now from the seller's mailbox."):
+                report_send(run_action(lambda: messages.approve_and_send(
                     conn, settings, user, q["id"], comment,
                     provider_for=lambda uid: mail_provider(settings, uid)), rerun=False))
             if row.button("Request changes", key=f"rc{q['id']}", icon=":material/undo:"):
                 run_action(lambda: messages.request_changes(conn, settings, user, q["id"], comment), "Sent back.")
             if row.button("Reject", key=f"{theme.DANGER}rj{q['id']}", icon=":material/close:"):
                 run_action(lambda: messages.reject(conn, settings, user, q["id"], comment), "Rejected.")
+
+
+def _send_confirm(conn, settings, user, m, key: str) -> bool | None:
+    """Live sending: the confirm box shown before the app sends an email itself.
+    None = sending from the app is not offered here (switch off, not the owner, not an email);
+    otherwise whether the user ticked the box (always False while something blocks the send)."""
+    if (m["channel"] != "email" or not user.can(Perm.MESSAGES_SEND_DIRECT)
+            or outreach_control.live_sending(conn) is None):
+        return None
+    p = messages.delivery_preview(conn, settings, m["id"])
+    if p["problem"]:
+        st.caption(f"Approve and send is not possible: {p['problem']}")
+        return False
+    label = f"Send it now to {p['to']} from {p['seller']} <{p['mailbox']}>"
+    if settings.outbound_mode == "test":
+        label += " (test mode: to the test address, with [TEST] in the subject)"
+    return st.checkbox(label, key=key)
 
 
 def drafts(conn, settings, user) -> None:
@@ -141,8 +168,12 @@ def outbox(conn, settings, user) -> None:
     if paused:
         st.error(f"All outreach is stopped ({paused['reason']}). Nothing can be placed in Gmail until the "
                  "System Owner resumes it (Settings → Stop all outreach).", icon=":material/pan_tool:")
-    st.caption(f"Recorded by Ocean Air today: {messages.sent_today(conn, user.id)} of "
-               f"{settings.daily_email_limit}. Gmail sends are manual and cannot be blocked by this app.")
+    sellers = {r["assigned_user_id"]: r["full_name"] for r in conn.execute(
+        "SELECT DISTINCT c.assigned_user_id, u.full_name FROM messages m JOIN companies c ON c.id=m.company_id"
+        " JOIN users u ON u.id=c.assigned_user_id WHERE m.status IN ('approved','failed')")}
+    st.caption(" · ".join(f"{name}: {messages.sent_today(conn, uid)} of {settings.daily_email_limit} sent today"
+                          for uid, name in sellers.items())
+               + ". Emails sent by hand from Gmail count once recorded here; the app cannot block them.")
     for m in rows:
         with st.expander(f"#{m['id']} · {m['company']} · {m['channel']} · {m['status']}"
                          f" · seller: {m['seller'] or 'shared pool'}"):
@@ -151,6 +182,12 @@ def outbox(conn, settings, user) -> None:
                 st.error(m["send_error"])
             if not user.can(Perm.MESSAGES_SEND):
                 continue
+            if m["channel"] == "email" and not m["gmail_draft_id"]:
+                confirmed = _send_confirm(conn, settings, user, m, key=f"oc{m['id']}")
+                if confirmed is not None and st.button(
+                        "Send now", key=f"{theme.DANGER}sn{m['id']}", icon=":material/send:", disabled=not confirmed):
+                    report_send(run_action(lambda: messages.send_from_app(
+                        conn, settings, user, m["id"], lambda uid: mail_provider(settings, uid)), rerun=False))
             other = messages.sender_refusal(conn, user, m)
             if other:
                 st.info(other)

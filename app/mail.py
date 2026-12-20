@@ -1,7 +1,8 @@
 """Email transport: one interface, two implementations.
 
   * GmailProvider: the Gmail API, with the least-privilege scopes the app
-    needs (compose drafts, and read-only to record replies). Each user connects their
+    needs (compose: drafts and, only while the owner's live-sending switch is on,
+    sending; and read-only to record replies). Each user connects their
     own mailbox once (`python -m app.cli gmail-connect`); the OAuth token is
     stored under data/secrets/ (ignored by Git), never in the database.
   * FakeMailProvider: an in-memory mailbox for tests and demos.
@@ -69,7 +70,7 @@ class MailProvider(Protocol):
 # --------------------------------------------------------------------------- building the email
 
 def render_email(*, body: str, signature_lines: list[str], opt_out: str,
-                 asset_cids: list[tuple[str, str]], website: str) -> tuple[str, str]:
+                 asset_cids: list[tuple[str, str]], website: str = "") -> tuple[str, str]:
     """Plain text and HTML versions. Assets appear first, 600 px wide, with alt text."""
     paras = [p.strip() for p in body.strip().split("\n\n") if p.strip()]
     text = "\n\n".join(paras + ["\n".join(signature_lines), opt_out])
@@ -80,14 +81,15 @@ def render_email(*, body: str, signature_lines: list[str], opt_out: str,
     body_html = "".join(f'<p style="margin:0 0 14px 0">{html.escape(p).replace(chr(10), "<br>")}</p>'
                         for p in paras)
     sig = "<br>".join(html.escape(s) for s in signature_lines)
+    link = (f'<br><a href="{html.escape(website)}" style="color:#0097CA">'
+            f'{html.escape(website.split("//")[-1])}</a>') if website else ""
     doc = (
         '<!doctype html><html><body style="margin:0;padding:0;background:#f4f6f8">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center"'
         ' style="padding:24px 12px"><table role="presentation" width="600" cellpadding="0" cellspacing="0"'
         ' style="max-width:600px;background:#ffffff;border-radius:6px;padding:24px;font-family:Arial,'
         'Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2a33">'
-        f'{imgs}<tr><td>{body_html}<p style="margin:18px 0 0 0;color:#3A3D3F">{sig}<br>'
-        f'<a href="{html.escape(website)}" style="color:#0097CA">{html.escape(website.split("//")[-1])}</a>'
+        f'{imgs}<tr><td>{body_html}<p style="margin:18px 0 0 0;color:#3A3D3F">{sig}{link}'
         f'</p><p style="margin:22px 0 0 0;font-size:12px;color:#808283">{html.escape(opt_out)}</p>'
         '</td></tr></table></td></tr></table></body></html>')
     return text, doc
