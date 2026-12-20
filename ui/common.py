@@ -8,8 +8,8 @@ import streamlit as st
 
 from app.config import Settings
 
-LANG_NAMES = {"es": "Spanish", "it": "Italian", "en": "English", "ar": "Arabic"}
-MARKETS = {"ES_LATAM": "Spanish-speaking", "IT": "Italy", "UAE": "UAE"}
+LANG_NAMES = {"es": "Spanish", "it": "Italian", "en": "English", "ar": "Arabic", "pt": "Portuguese (+ English)"}
+MARKETS = {"ES_LATAM": "Spanish-speaking", "IT": "Italy", "UAE": "UAE", "BR": "Brazil"}
 
 # Display only: database column names and values made readable in tables.
 _COLUMN_NAMES = {"id": "ID", "grp": "Group", "pax": "Guests", "ai_generated": "AI draft", "role_code": "Role",

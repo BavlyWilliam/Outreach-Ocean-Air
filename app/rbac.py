@@ -12,10 +12,10 @@ Business authority (decided by the System Owner, 2026-12-01):
     or recording a WhatsApp/LinkedIn send) is done by the seller the company is
     assigned to, from their own mailbox. Sales agents have it too (2026-12-06),
     so an Italian seller account can send its own approved Italian emails.
-  * Sending from the app (messages.send_direct, owner only, 2026-12-20): while the
-    owner's live-sending switch is on, "Approve and send" sends the email at once
-    from the assigned seller's mailbox (Amira's Ocean Air Gmail). Plain "Approve"
-    still only places it in that mailbox's Gmail Drafts.
+  * Sending from the app (messages.send_direct, owner only, 2026-12-20): "Approve
+    and send" and "Approve all and send" send at once from the assigned seller's
+    mailbox (Amira's Ocean Air Gmail). Plain "Approve" and "Approve all → Gmail
+    Drafts" only place emails in that mailbox's Gmail Drafts.
   * Discounts: up to and including 15% by the Operational Manager (Amira,
     role sales_manager), above 15% by the VP. The System Owner is the
     technical administrator and has NO discount authority. Nobody approves

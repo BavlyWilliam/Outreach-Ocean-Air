@@ -6,6 +6,7 @@ import json
 import tempfile
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from app import discovery, discovery_guard as guard, drafting, leads, matching, research, scoring
@@ -14,7 +15,7 @@ from app.rbac import Perm
 from app.research import latest_research
 from app.web import PoliteFetcher
 from ui import theme
-from ui.common import LANG_NAMES, MARKETS, flash, model, run_action, table, users
+from ui.common import LANG_NAMES, MARKETS, flash, model, pretty_df, run_action, table, users
 
 TYPES = discovery.COMPANY_TYPES
 
@@ -97,7 +98,7 @@ def discovery_page(conn, settings, user) -> None:
                                      icon=":material/search:"):
                 with st.spinner("Searching Google…"):
                     run_action(lambda: discovery.run_gemini_search(
-                        conn, settings, user, discovery.gemini_grounded_transport(settings), company_type=ctype,
+                        conn, settings, user, discovery.gemini_search_chain(settings), company_type=ctype,
                         location=location, language=language, market_code=market, limit=limit, force=force),
                         "Search finished. Open the run below to see the candidates; research them next.")
     with tab_p:
@@ -171,16 +172,23 @@ def companies_page(conn, settings, user) -> None:
     theme.page_header("Companies", "Every prospect and partner. Filter the list, then open a company to research it, "
                       "add contacts, draft outreach and record what happened.")
     flash()
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     market = c1.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "All"))
     status = c2.selectbox("Status", [None, "new", "researching", "qualified", "contacted", "replied",
                                      "negotiating", "partner", "not_fit", "do_not_contact"],
                           format_func=lambda s: s or "All")
     people = users(conn)
     assigned = c3.selectbox("Assigned to", [None, *people], format_func=lambda u: people.get(u, "Anyone"))
-    search = c4.text_input("Search", placeholder="Name or website")
-    rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search)
-    table(rows, "No companies yet. Use Lead discovery.")
+    sorts = {"score": "Compatibility score (best first)", "newest": "Newest first", "name": "Name (A to Z)"}
+    sort = c4.selectbox("Sort by", list(sorts), format_func=sorts.get)
+    search = c5.text_input("Search", placeholder="Name or website")
+    rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search,
+                                sort=sort)
+    # The table key changes with the filters, so ticks never carry over to a different list.
+    picked = _company_table(rows, selectable=user.can(Perm.DRAFTS_CREATE),
+                            key=f"companies_{market}_{status}_{assigned}_{sort}_{search}")
+    if picked:
+        _draft_selected(conn, settings, user, picked)
     actions = st.container(horizontal=True)
     pending = [r["id"] for r in rows if r["status"] in ("new",)]
     if pending and user.can(Perm.LEADS_EDIT) and actions.button(
@@ -204,6 +212,48 @@ def companies_page(conn, settings, user) -> None:
     cid = labels[st.selectbox("Open a company", list(labels))]
     with st.container(border=True, key=f"company_panel_{cid}"):
         company_detail(conn, settings, user, cid)
+
+
+def _company_table(rows, selectable: bool, key: str) -> list[dict]:
+    """The companies list. With drafting rights, rows can be ticked (left edge); returns the ticked rows."""
+    if not rows:
+        st.info("No companies yet. Use Lead discovery.", icon=":material/inbox:")
+        return []
+    data = [dict(r) for r in rows]
+    for d in data:
+        d["first_contact"] = d["first_contact"] or "none yet"
+    df = pretty_df(pd.DataFrame(data))
+    if not selectable:
+        st.dataframe(df, hide_index=True)
+        return []
+    event = st.dataframe(df, hide_index=True, on_select="rerun", selection_mode="multi-row", key=key)
+    st.caption("Tick companies on the left edge of the table to draft a first email to each of them.")
+    return [data[i] for i in event.selection.rows if 0 <= i < len(data)]
+
+
+def _draft_selected(conn, settings, user, picked: list[dict]) -> None:
+    ready = [p for p in picked if p["first_contact"] == "none yet"]
+    with st.container(border=True):
+        st.markdown(f"**{len(picked)} ticked** · {len(ready)} without a first email yet"
+                    + (" · the others are skipped" if len(ready) < len(picked) else ""))
+        st.caption(", ".join(p["name"] for p in ready[:30]) + (" …" if len(ready) > 30 else ""))
+        use_ai = st.checkbox("Write with AI (uses Gemini)", value=bool(settings.gemini_api_key), key="bulk_ai")
+        if not st.button(f"Create drafts for {len(ready)} companies", type="primary", icon=":material/edit_note:",
+                         disabled=not ready, key="bulk_draft"):
+            return
+    bar = st.progress(0.0, text="Starting…")
+    result = run_action(lambda: drafting.draft_many(
+        conn, settings, user, model(settings) if use_ai else None, [p["id"] for p in ready],
+        progress=lambda done, total, text: bar.progress(done / max(total, 1), text=f"Drafting: {text}")),
+        rerun=False)
+    if result is None:
+        return
+    st.session_state["flash"] = (f"{len(result['created'])} drafts created. Review them in Outreach → My drafts, "
+                                 "then submit them for approval.")
+    if result["skipped"]:
+        st.session_state["flash_warning"] = "Not drafted:\n\n" + "\n".join(
+            f"- {s['company']}: {s['reason']}" for s in result["skipped"])
+    st.rerun()
 
 
 def _research(conn, settings, user, ids: list[int]) -> None:

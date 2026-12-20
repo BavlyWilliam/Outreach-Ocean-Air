@@ -1,19 +1,18 @@
-"""Live sending (2026-12-20): "Approve and send" sends from the seller's mailbox.
-
-Off (the default): approving places the email in the seller's Gmail Drafts, as before.
-On (owner-only switch): the owner can also "Approve and send", which sends the email
-at once from the mailbox of the seller the company is assigned to (Amira's Ocean Air
-Gmail), built exactly like the Gmail draft. Plus the go-live clean-up: [TEST] drafts
-unlinked, banners added to emails written before the banners were approved, no
-website line. No network: every mailbox here is a FakeMailProvider."""
+"""Sending from the app (2026-12-20). "Approve → Gmail Drafts" places the email in the
+seller's Gmail Drafts, as before. "Approve and send" (owner only, no switch) sends it at
+once from the mailbox of the seller the company is assigned to (Amira's Ocean Air Gmail),
+built exactly like the Gmail draft. "Approve all" does either for the whole queue. Plus
+the go-live clean-up ([TEST] drafts, missing banners, Qatar as a safari option only),
+drafting from the Companies list, and no website line. No network: every mailbox here
+is a FakeMailProvider."""
 from pathlib import Path
 
 import pytest
 
-from app import auth, live_prep, messages, outreach_control
+from app import auth, drafting, leads, live_prep, messages, outreach_control
 from app.config import PROJECT_ROOT, load_settings
 from app.mail import render_email
-from app.outreach_control import LiveSendingOff, OutreachPaused
+from app.outreach_control import OutreachPaused
 from app.rbac import PermissionDenied
 from tests.test_auto_gmail_draft import Boxes, actions, approve_es_header, submitted
 from tests.test_platform import company, s, spanish_draft, team  # noqa: F401 (fixtures)
@@ -26,36 +25,17 @@ def live(s):
     return s.model_copy(update={"outbound_mode": "live"})
 
 
-def switch_on(conn, settings, owner):
-    outreach_control.set_live_sending(conn, settings, owner, True)
+def second_company(conn, s, owner, n=2):
+    return company(conn, s, owner, f"Viajes Luna {n}", f"https://viajesluna{n}.es", email=f"info@viajesluna{n}.es")
 
 
-# ----------------------------------------------------------------- the switch
+# ----------------------------------------------------------------- two buttons, no switch
 
-def test_live_sending_is_off_by_default_and_only_the_owner_switches_it(conn, live, team):
-    owner, amira = team
-    assert outreach_control.live_sending(conn) is None
-    with pytest.raises(PermissionDenied):
-        outreach_control.set_live_sending(conn, live, amira, True)
-    switch_on(conn, live, owner)
-    assert outreach_control.live_sending(conn)["by"] == "Owner"
-    outreach_control.set_live_sending(conn, live, owner, False)
-    assert outreach_control.live_sending(conn) is None
-    logged = [r[0] for r in conn.execute("SELECT action FROM audit_log WHERE action LIKE 'outreach.live%'"
-                                         " ORDER BY id")]
-    assert logged == ["outreach.live_sending_on", "outreach.live_sending_off"]
-
-
-def test_switch_off_refuses_approve_and_send_and_does_not_approve(conn, live, team):
+def test_approve_to_drafts_never_sends(conn, live, team):
     owner, amira = team
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)
     boxes = Boxes(conn)
-    with pytest.raises(LiveSendingOff):
-        messages.approve_and_send(conn, live, owner, mid, provider_for=boxes)
-    assert messages.get(conn, mid)["status"] == "submitted"
-    assert boxes.asked == []
-    # Plain "Approve" still works: it goes to Amira's Gmail Drafts, addressed to the real partner.
     r = messages.approve_and_place_draft(conn, live, owner, mid, provider_for=boxes)
     draft = boxes.boxes[amira.id].drafts[r["draft_id"]]
     assert draft.to == "info@viajessol.es" and not draft.subject.startswith("[TEST")
@@ -69,7 +49,6 @@ def test_approve_and_send_sends_from_amiras_mailbox_to_the_real_partner(conn, li
     header = approve_es_header(conn, live, owner)
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)
-    switch_on(conn, live, owner)
     boxes = Boxes(conn)
     r = messages.approve_and_send(conn, live, owner, mid, provider_for=boxes)
     assert r["status"] == "sent" and r["message"] == "Sent to info@viajessol.es from amira@example.com."
@@ -96,7 +75,6 @@ def test_only_the_owner_can_send_from_the_app(conn, live, team):
     owner, amira = team
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)     # Amira may approve this one herself ...
-    switch_on(conn, live, owner)
     boxes = Boxes(conn)
     with pytest.raises(PermissionDenied):                # ... but not send it from the app
         messages.approve_and_send(conn, live, amira, mid, provider_for=boxes)
@@ -107,7 +85,6 @@ def test_test_mode_still_redirects_a_send_to_the_test_address(conn, s, team):
     owner, amira = team
     cid, contact = company(conn, s, owner)
     mid = submitted(conn, s, amira, cid, contact)
-    switch_on(conn, s, owner)
     boxes = Boxes(conn)
     assert messages.approve_and_send(conn, s, owner, mid, provider_for=boxes)["status"] == "sent"
     [email] = boxes.boxes[amira.id].sent
@@ -117,7 +94,6 @@ def test_test_mode_still_redirects_a_send_to_the_test_address(conn, s, team):
 def test_daily_limit_per_mailbox_refuses_before_approving(conn, live, team):
     owner, amira = team
     one = live.model_copy(update={"daily_email_limit": 1})
-    switch_on(conn, one, owner)
     cid, contact = company(conn, one, owner)
     first = submitted(conn, one, amira, cid, contact)
     assert messages.approve_and_send(conn, one, owner, first, provider_for=Boxes(conn))["status"] == "sent"
@@ -133,7 +109,6 @@ def test_a_gmail_failure_keeps_the_approval_and_send_now_retries(conn, live, tea
     owner, amira = team
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)
-    switch_on(conn, live, owner)
     boxes = Boxes(conn)
     boxes(amira.id).fail_next = True
     r = messages.approve_and_send(conn, live, owner, mid, provider_for=boxes)
@@ -151,7 +126,6 @@ def test_wrong_gmail_connected_for_the_seller_sends_nothing(conn, live, team):
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)
     messages.approve(conn, live, owner, mid)
-    switch_on(conn, live, owner)
     boxes = Boxes(conn)
     boxes(amira.id).address = "someone.else@gmail.com"
     with pytest.raises(messages.MessageError, match="not amira@example.com"):
@@ -163,7 +137,6 @@ def test_stop_switch_and_existing_gmail_draft_block_sending(conn, live, team):
     owner, amira = team
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)
-    switch_on(conn, live, owner)
     outreach_control.stop(conn, live, owner, "checking something")
     with pytest.raises(OutreachPaused):
         messages.approve_and_send(conn, live, owner, mid, provider_for=Boxes(conn))
@@ -173,6 +146,129 @@ def test_stop_switch_and_existing_gmail_draft_block_sending(conn, live, team):
     with pytest.raises(messages.MessageError, match="already in Gmail Drafts"):
         messages.send_from_app(conn, live, owner, mid, boxes)
     assert not boxes.boxes[amira.id].sent
+
+
+# ----------------------------------------------------------------- approve all
+
+def test_approve_all_to_drafts_puts_every_email_in_amiras_drafts(conn, live, team):
+    owner, amira = team
+    ids = []
+    for n in (1, 2, 3):
+        cid, contact = second_company(conn, live, owner, n)
+        ids.append(submitted(conn, live, amira, cid, contact))
+    boxes = Boxes(conn)
+    r = messages.approve_all(conn, live, owner, send=False, provider_for=boxes)
+    assert r["approved"] == ids and r["drafted"] == ids and r["sent"] == [] and r["skipped"] == []
+    assert len(boxes.boxes[amira.id].drafts) == 3 and not boxes.boxes[amira.id].sent
+    assert {messages.get(conn, i)["status"] for i in ids} == {"approved"}
+
+
+def test_approve_all_and_send_waits_between_emails_and_stops_at_the_daily_limit(conn, live, team):
+    owner, amira = team
+    two = live.model_copy(update={"daily_email_limit": 2, "send_gap_seconds": 7})
+    ids = []
+    for n in (1, 2, 3):
+        cid, contact = second_company(conn, two, owner, n)
+        ids.append(submitted(conn, two, amira, cid, contact))
+    cid4, contact4 = second_company(conn, two, owner, 4)
+    note = messages.create(conn, two, owner, company_id=cid4, contact_id=contact4, channel="linkedin",
+                           kind="other", language="es", subject=None,
+                           body="Hola, ¿podemos hablar sobre experiencias en Dubái para sus clientes?")
+    messages.submit(conn, two, owner, note)
+    waits, boxes = [], Boxes(conn)
+    r = messages.approve_all(conn, two, owner, send=True, provider_for=boxes, sleep=waits.append)
+    assert r["sent"] == ids[:2] and waits == [7]                 # one pause, between the two sends
+    reasons = {s["id"]: s["reason"] for s in r["skipped"]}
+    assert "today's limit of 2" in reasons[ids[2]] and "not an email" in reasons[note]
+    assert messages.get(conn, ids[2])["status"] == "submitted"  # not approved: it waits for tomorrow
+    assert messages.get(conn, note)["status"] == "submitted"
+    assert len(boxes.boxes[amira.id].sent) == 2
+
+
+def test_only_the_owner_can_approve_all_and_send(conn, live, team):
+    owner, amira = team
+    cid, contact = company(conn, live, owner)
+    submitted(conn, live, amira, cid, contact)
+    with pytest.raises(PermissionDenied):
+        messages.approve_all(conn, live, amira, send=True, provider_for=Boxes(conn))
+    # Amira may approve all she is allowed to approve (Spanish first contacts), into Drafts.
+    r = messages.approve_all(conn, live, amira, send=False, provider_for=Boxes(conn))
+    assert len(r["approved"]) == 1 and r["sent"] == []
+
+
+# ----------------------------------------------------------------- Qatar: a desert-safari option only
+
+def test_ai_facts_offer_qatar_only_as_a_desert_safari():
+    facts = " ".join(drafting.OCEAN_AIR_FACTS)
+    assert "Croatia (Dubrovnik) and Oman." in facts and "Qatar (Doha)" not in facts
+    assert "Qatar: desert safaris near Doha only" in facts
+    assert drafting.REGION_LABEL["qatar"] == "Qatar (desert safaris near Doha only)"
+
+
+def test_an_email_mentioning_qatar_gets_a_warning_not_a_block(conn, live, team):
+    owner, amira = team
+    cid, contact = company(conn, live, owner)
+    mid = spanish_draft(conn, live, amira, cid, contact)
+    m = messages.get(conn, mid)
+    messages.edit(conn, live, amira, mid, subject=m["subject"],
+                  body=m["body"] + "\n\nTambién ofrecemos un safari por el desierto en Catar, cerca de Doha.")
+    checks = {c["code"]: c for c in __import__("json").loads(messages.get(conn, mid)["checks_json"])}
+    assert checks["qatar"]["severity"] == "warning"
+    messages.submit(conn, live, amira, mid)                       # a warning does not block
+
+
+def test_fix_qatar_mentions_takes_qatar_out_of_destination_lists(conn, live, team):
+    owner, amira = team
+    cid, contact = company(conn, live, owner)
+    mid = spanish_draft(conn, live, amira, cid, contact)
+    m = messages.get(conn, mid)
+    body = "Operamos en los Emiratos Árabes Unidos, Egipto, Marruecos, Croacia, Catar y Omán.\n\n" + m["body"]
+    messages.edit(conn, live, amira, mid, subject=m["subject"], body=body)
+    messages.submit(conn, live, amira, mid)
+    messages.approve(conn, live, owner, mid)
+    cid2, contact2 = second_company(conn, live, owner)
+    other = spanish_draft(conn, live, amira, cid2, contact2)
+    o = messages.get(conn, other)
+    messages.edit(conn, live, amira, other, subject=o["subject"], body=o["body"] + "\n\nVisite Doha con nosotros.")
+    with pytest.raises(PermissionDenied):
+        live_prep.fix_qatar_mentions(conn, live, amira)
+    r = live_prep.fix_qatar_mentions(conn, live, owner)
+    assert [f["id"] for f in r["fixed"]] == [mid]
+    assert "Croacia y Omán." in messages.get(conn, mid)["body"]
+    assert messages.get(conn, mid)["status"] == "submitted"     # changed after approval: approve again
+    assert [(c["id"], c["reason"].split(":")[0]) for c in r["check"]] == [(other, "mentions Qatar")]
+    assert live_prep.fix_qatar_mentions(conn, live, owner)["fixed"] == []
+
+
+# ----------------------------------------------------------------- companies: sort and draft several
+
+def test_companies_sort_by_score_and_show_their_first_contact(conn, live, team):
+    owner, amira = team
+    low, _ = second_company(conn, live, owner, 1)
+    high, contact = second_company(conn, live, owner, 2)
+    conn.execute("UPDATE companies SET score=CASE id WHEN ? THEN 20 ELSE 80 END WHERE id IN (?,?)", (low, low, high))
+    spanish_draft(conn, live, amira, high, contact)
+    rows = leads.list_companies(conn, owner, sort="score")
+    assert [r["id"] for r in rows][:2] == [high, low]
+    assert {r["id"]: r["first_contact"] for r in rows}[high] == "draft"
+    assert [r["id"] for r in leads.list_companies(conn, owner, sort="newest")][:2] == [high, low]
+
+
+def test_draft_several_companies_at_once_skips_the_ones_already_started(conn, live, team):
+    owner, amira = team
+    a, _ = second_company(conn, live, owner, 1)
+    b, contact_b = second_company(conn, live, owner, 2)
+    c, _ = company(conn, live, owner, "Viajes Sin Email", "https://viajessinemail.es", email=None)
+    started = spanish_draft(conn, live, amira, b, contact_b)
+    seen = []
+    r = drafting.draft_many(conn, live, owner, None, [a, b, c], progress=lambda d, n, txt: seen.append((d, n)))
+    assert [x["company_id"] for x in r["created"]] == [a]
+    reasons = {x["company_id"]: x["reason"] for x in r["skipped"]}
+    assert reasons[b] == f"already has a first contact (#{started}, draft)"
+    assert reasons[c].startswith("no contact with an email address")
+    m = messages.get(conn, r["created"][0]["message_id"])
+    assert (m["kind"], m["channel"], m["language_code"], m["status"]) == ("first_contact", "email", "es", "draft")
+    assert seen[0] == (0, 3) and seen[-1] == (3, 3)
 
 
 # ----------------------------------------------------------------- go-live clean-up
@@ -245,7 +341,6 @@ def test_renaming_amira_changes_the_signature_not_her_mailbox(conn, live, team):
     auth.update_profile(conn, live, owner, amira.id, full_name="Amira Elqadey", job_title="B2B Partnerships")
     cid, contact = company(conn, live, owner)
     mid = submitted(conn, live, amira, cid, contact)
-    switch_on(conn, live, owner)
     boxes = Boxes(conn)
     messages.approve_and_send(conn, live, owner, mid, provider_for=boxes)
     [email] = boxes.boxes[amira.id].sent                 # same user id, same mailbox
@@ -263,7 +358,7 @@ def test_prod_with_database_path_keeps_the_current_database(monkeypatch):
 
 # ----------------------------------------------------------------- the screens
 
-def test_pages_render_with_live_sending_on_and_send_needs_the_confirm_box(app_env, monkeypatch, request):
+def test_pages_render_and_send_needs_the_confirm_box(app_env, monkeypatch, request):
     import streamlit as st
     from streamlit.testing.v1 import AppTest
     st.cache_resource.clear()            # the app caches its database setup across runs in one process
@@ -281,7 +376,6 @@ def test_pages_render_with_live_sending_on_and_send_needs_the_confirm_box(app_en
     contact = c.execute("SELECT id FROM contacts WHERE company_id=?", (cid,)).fetchone()[0]
     mid = spanish_draft(c, s, amira, cid, contact)
     messages.submit(c, s, amira, mid)
-    outreach_control.set_live_sending(c, s, owner, True)
     _pages_for(s, c, "owner@example.com", "OwnerPassw0rd!")
     _pages_for(s, c, "amira@example.com", "AmiraPassw0rd!")
 
@@ -292,7 +386,60 @@ def test_pages_render_with_live_sending_on_and_send_needs_the_confirm_box(app_en
     assert not at.exception, at.exception
     send = at.button(key=f"danger_as{mid}")
     assert send.disabled                                   # locked until the confirm box is ticked
+    assert at.button(key=f"ap{mid}").label == "Approve → Gmail Drafts"
     box = next(cb for cb in at.checkbox if cb.key == f"sc{mid}")
     assert box.label.startswith("Send it now to tester@example.com from Amira <amira@example.com>")
     box.check().run()
     assert not at.button(key=f"danger_as{mid}").disabled
+
+
+def test_approve_all_bar_and_companies_selection_render(app_env, monkeypatch, request):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+
+    from app.config import get_settings
+    from tests.test_ui_smoke import APP
+    st.cache_resource.clear()
+    request.addfinalizer(st.cache_resource.clear)
+    s, c = app_env
+    monkeypatch.setenv("TEST_EMAIL_ADDRESS", "tester@example.com")
+    get_settings.cache_clear()
+    owner = auth.current_user(c, s, auth.login(c, s, email="owner@example.com", password="OwnerPassw0rd!"))
+    amira = auth.current_user(c, s, auth.login(c, s, email="amira@example.com", password="AmiraPassw0rd!"))
+    for n in (1, 2):
+        cid, contact = second_company(c, s, owner, n)
+        c.execute("UPDATE companies SET assigned_user_id=? WHERE id=?", (amira.id, cid))
+        messages.submit(c, s, amira, spanish_draft(c, s, amira, cid, contact))
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["sid"] = auth.login(c, s, email="owner@example.com", password="OwnerPassw0rd!")
+    at.run()
+    at.sidebar.radio[0].set_value("Outreach").run()
+    assert not at.exception, at.exception
+    assert at.button(key="approve_all_drafts").label == "Approve all 2 → Gmail Drafts"
+    assert at.button(key="danger_approve_all_send").disabled
+    next(cb for cb in at.checkbox if cb.key == "approve_all_send_sure").check().run()
+    assert not at.button(key="danger_approve_all_send").disabled
+    at.sidebar.radio[0].set_value("Companies").run()
+    assert not at.exception, at.exception
+    assert any(sb.label == "Sort by" for sb in at.selectbox)
+
+
+# ----------------------------------------------------------------- catalogue reading by AI is off
+
+def test_catalogue_ai_import_is_off_unless_switched_on(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+    s = load_settings(app_env="test", database_path=tmp_path / "x.sqlite3", token_pepper="x" * 48)
+    assert s.catalogue_ai_import is False
+    monkeypatch.setenv("CATALOGUE_AI_IMPORT", "true")
+    assert load_settings(app_env="test", database_path=tmp_path / "x.sqlite3",
+                         token_pepper="x" * 48).catalogue_ai_import is True
+    import os
+    # The CLI also reads the project's .env; everything that matters here is set explicitly.
+    env = {**os.environ, "APP_ENV": "test", "OUTBOUND_MODE": "test", "CATALOGUE_AI_IMPORT": "false",
+           "DATABASE_PATH": str(tmp_path / "cli.sqlite3"), "TOKEN_PEPPER": "x" * 48}
+    for cmd in (["import-website"], ["import-restaurant", "--url", "https://x.example", "--menu-url",
+                                     "https://x.example/menu", "--destination", "dubai"]):
+        r = subprocess.run([sys.executable, "-m", "app.cli", *cmd], cwd=PROJECT_ROOT, env=env,
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0 and "switched off" in r.stderr, (cmd, r.stdout, r.stderr)

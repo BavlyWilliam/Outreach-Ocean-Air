@@ -12,7 +12,7 @@ gates:
   needs_travel_business: true
   # In these markets a partner must sell trips ABROAD to its own customers, or already
   # sell one of our regions. (UAE partners sell our experiences to visitors: no gate.)
-  needs_outbound_in_markets: [ES_LATAM, IT]
+  needs_outbound_in_markets: [ES_LATAM, IT, BR]
 
 weights:
   # How well the business model fits reselling Ocean Air products.
@@ -26,7 +26,7 @@ weights:
     concierge: 12
     hotel_resort: 12
     other: 0
-  # Per Ocean Air region they already sell (uae, egypt, morocco, croatia, oman, qatar).
+  # Per Ocean Air region they already sell (uae, egypt, morocco, croatia, oman; qatar = desert safaris only).
   region_overlap_each: 10
   region_overlap_max: 30
   # Sells trips abroad to its own customers.
@@ -35,13 +35,14 @@ weights:
   named_contact: 8
   generic_email: 5
   phone: 3
-  # A language the team works in (es, it, en, ar).
+  # A language the team works in (es, it, en, ar; pt = Brazil, emails go with an English translation).
   language_supported: 5
   # Priority markets.
   market:
     ES_LATAM: 5
     IT: 5
     UAE: 5
+    BR: 5
   size:
     large: 10
     medium: 7

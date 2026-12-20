@@ -82,9 +82,13 @@ TYPE_TERMS: dict[str, dict[str, str]] = {
     "ar": {"travel_agency": "وكالة سفر", "tour_operator": "منظم رحلات", "dmc": "شركة إدارة وجهات",
            "hotel_resort": "فندق", "concierge": "خدمة كونسيرج", "corporate_travel": "سفر الشركات",
            "events_mice": "منظم فعاليات ومؤتمرات", "cruise_shore": "رحلات الرحلات البحرية", "other": "شركة سياحة"},
+    "pt": {"travel_agency": "agência de viagens", "tour_operator": "operadora de turismo", "dmc": "DMC receptivo",
+           "hotel_resort": "hotel", "concierge": "serviço de concierge de luxo",
+           "corporate_travel": "agência de viagens corporativas", "events_mice": "organizadora de eventos MICE",
+           "cruise_shore": "excursões para cruzeiros", "other": "empresa de turismo"},
 }
 DEST_TERMS = {"es": "Dubái, Egipto o Marruecos", "it": "Dubai, Egitto o Marocco",
-              "en": "Dubai, Egypt or Morocco", "ar": "دبي أو مصر أو المغرب"}
+              "en": "Dubai, Egypt or Morocco", "ar": "دبي أو مصر أو المغرب", "pt": "Dubai, Egito ou Marrocos"}
 
 
 class FoundCompany(BaseModel):
@@ -119,7 +123,7 @@ class GroundedModel(Protocol):
 
 SEARCH_SYSTEM = """You find real B2B prospects for OceanAir Travels, a Dubai-based operator of
 tours, desert safaris, multi-day journeys and dining experiences in the UAE, Egypt, Morocco,
-Croatia, Oman and Qatar (operating since 2010).
+Croatia and Oman, plus desert safaris in Qatar (operating since 2010).
 Rules:
 - Use Google Search. List only companies you actually found in search results.
 - Each company must have its own website. Never invent names, websites or details.
@@ -171,13 +175,14 @@ def google_api_error(service: str, code: int, body: str) -> DiscoveryError:
         err = (json.loads(body) or {}).get("error") or {}
     except ValueError:
         err = {}
-    msg = str(err.get("message") or body)[:300]
+    full = str(err.get("message") or body)
+    msg = full[:300]
     details = err.get("details") or []
     violations = [v for d in details if isinstance(d, dict) for v in d.get("violations") or [] if isinstance(v, dict)]
     quota_ids = " ".join(str(v.get("quotaId", "")) + " " + str(v.get("quotaMetric", "")) for v in violations)
     retry = next((_retry_seconds(d.get("retryDelay")) for d in details
                   if isinstance(d, dict) and "RetryInfo" in str(d.get("@type", ""))), None)
-    low = msg.lower()
+    low = full.lower()          # the reason ("limit: 0") often sits past the first 300 characters
     if code == 429:
         if any(str(v.get("quotaValue")) == "0" for v in violations) or "limit: 0" in low:
             return SourceRefused(f"{service} is not available for this key's Google project (its quota is 0). "
@@ -188,7 +193,7 @@ def google_api_error(service: str, code: int, body: str) -> DiscoveryError:
             return SourceRefused(f"{service}: too many requests right now; try again in {retry or 60} s.",
                                  pause_seconds=retry or 60)
         if "quota" in low or "billing" in low:
-            return SourceRefused(f"{service}: quota exceeded ({msg[:160]}). Check the plan and billing.",
+            return SourceRefused(f"{service}: quota exceeded ({full[:400]}). Check the plan and billing.",
                                  until_reset=True)
         return SourceRefused(f"{service}: rate limited ({msg[:160]}).", pause_seconds=15 * 60)
     if code == 403:
@@ -247,10 +252,10 @@ def _fail_run(conn, settings, actor, run_id: int, source: str, counts: dict, err
         _finish_run(conn, run_id, counts, error=str(err)[:500])
 
 
-def _log_llm(conn, settings, *, purpose, chars, usage, status, error=None, ref=None) -> None:
+def _log_llm(conn, settings, *, purpose, chars, usage, status, error=None, ref=None, model=None) -> None:
     conn.execute("INSERT INTO llm_calls (created_at, purpose, model, input_chars, input_tokens,"
                  " output_tokens, status, error, source_ref) VALUES (?,?,?,?,?,?,?,?,?)",
-                 (utcnow(), purpose, settings.gemini_search_model, chars, usage.get("promptTokenCount"),
+                 (utcnow(), purpose, model or settings.gemini_search_model, chars, usage.get("promptTokenCount"),
                   usage.get("candidatesTokenCount"), status, error, ref))
 
 
@@ -309,11 +314,11 @@ def run_candidates(conn: sqlite3.Connection, actor: CurrentUser, run_id: int) ->
 # --------------------------------------------------------------------------- Gemini + Google Search
 
 def gemini_grounded_transport(settings: Settings, timeout: int = 120,
-                              sleep: Callable[[float], None] = time.sleep) -> GroundedModel:
+                              sleep: Callable[[float], None] = time.sleep, model: str | None = None) -> GroundedModel:
     if not settings.gemini_api_key:
         raise DiscoveryError("GEMINI_API_KEY is not set in .env")
     url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{settings.gemini_search_model}:generateContent")
+           f"{model or settings.gemini_search_model}:generateContent")
 
     def call(system: str, prompt: str) -> tuple[str, dict, dict]:
         body = {"systemInstruction": {"parts": [{"text": system}]},
@@ -331,6 +336,35 @@ def gemini_grounded_transport(settings: Settings, timeout: int = 120,
         return text, data.get("usageMetadata", {}), cand.get("groundingMetadata", {})
 
     return call
+
+
+class SearchChain:
+    """Several grounded models tried in order (GEMINI_SEARCH_MODELS). run_gemini_search
+    moves to the next model when one has reached its limit, and pauses only that model."""
+
+    def __init__(self, chain: list[tuple[str, GroundedModel]]) -> None:
+        self.chain = chain
+
+
+def gemini_search_chain(settings: Settings, timeout: int = 120,
+                        sleep: Callable[[float], None] = time.sleep) -> SearchChain:
+    return SearchChain([(m, gemini_grounded_transport(settings, timeout, sleep, model=m))
+                        for m in settings.gemini_search_models])
+
+
+def _model_refusal(err: DiscoveryError) -> SourceRefused | None:
+    """A refusal that concerns this model only: its quota or rate limit, or the model is not
+    offered to this key (retired, not on the free tier). Then the next model is tried."""
+    if isinstance(err, SourceRefused):
+        return err
+    low = str(err).lower()
+    if "no longer available" in low or "has been shut down" in low or "deprecated" in low:
+        # Google retired the model for this key (2.5 Flash/Flash-Lite closed to new users, 2026):
+        # do not ask again every day. Clearing the pause in Settings > Discovery retries it.
+        return SourceRefused(str(err), pause_seconds=30 * 24 * 3600)
+    if "http 404" in low or "not found" in low or "not supported" in low:
+        return SourceRefused(str(err), until_reset=True)
+    return None
 
 
 def _json_from_text(text: str) -> str:
@@ -364,12 +398,36 @@ def run_gemini_search(conn: sqlite3.Connection, settings: Settings, actor: Curre
               f"in the UAE, Egypt or Morocco. Search in the local language ({language}). "
               f"Return at most {limit} companies.\n"
               f"JSON schema:\n{json.dumps(SearchAnswer.model_json_schema(), ensure_ascii=False)}")
-    try:
-        guard.pace_and_count(conn, settings, "gemini_search", sleep=sleep)
-        text, usage, grounding = model(SEARCH_SYSTEM, prompt)
-    except Exception as e:
-        _fail_run(conn, settings, actor, run_id, "gemini_search", counts, _as_discovery_error(e))
-        raise _as_discovery_error(e) from None
+    calls = getattr(model, "chain", None) or [(settings.gemini_search_model, model)]
+    refused: list[str] = []
+    used = None
+    for name, call in calls:
+        if guard.pause_of(conn, guard.model_key(name)):
+            refused.append(f"{name}: paused")
+            continue
+        try:
+            guard.pace_and_count(conn, settings, "gemini_search", sleep=sleep)
+            text, usage, grounding = call(SEARCH_SYSTEM, prompt)
+            used = name
+            break
+        except Exception as e:
+            err = _as_discovery_error(e)
+            per_model = _model_refusal(err) if len(calls) > 1 else None
+            if per_model is None:
+                _fail_run(conn, settings, actor, run_id, "gemini_search", counts, err)
+                raise err from None
+            with transaction(conn):
+                guard.record_refusal(conn, settings, guard.model_key(name), per_model, actor_id=actor.id)
+            refused.append(f"{name}: {str(per_model)[:400]}")
+    if used is None:
+        # Every model is at its limit: rest the source until the first model is free again.
+        waits = [guard.pause_of(conn, guard.model_key(n)) for n, _ in calls]
+        ends = [w["paused_until"] for w in waits if w]
+        seconds = max(60, int((guard._parse(min(ends)) - guard._now()).total_seconds())) if ends else 3600
+        err = SourceRefused("No Gemini search model is available right now. " + "; ".join(refused),
+                            pause_seconds=seconds)
+        _fail_run(conn, settings, actor, run_id, "gemini_search", counts, err)
+        raise err
     # Billed per Google search the model ran (Gemini 3); the metadata lists them.
     units = len(grounding.get("webSearchQueries") or [])
     try:
@@ -378,14 +436,14 @@ def run_gemini_search(conn: sqlite3.Connection, settings: Settings, actor: Curre
         with transaction(conn):
             guard.add_units(conn, "gemini_search", units)
             _log_llm(conn, settings, purpose="discovery.search", chars=len(prompt), usage=usage,
-                     status="invalid_output", error=str(e)[:500], ref=query)
+                     status="invalid_output", error=str(e)[:500], ref=query, model=used)
             _finish_run(conn, run_id, counts, error="The search answer did not match the expected format.",
                         units=units)
         raise DiscoveryError(f"The search answer did not match the expected format: {str(e)[:200]}") from None
     with transaction(conn):
         guard.add_units(conn, "gemini_search", units)
         _log_llm(conn, settings, purpose="discovery.search", chars=len(prompt), usage=usage,
-                 status="ok", ref=query)
+                 status="ok", ref=query, model=used)
         counts["found"] = len(answer.companies)
         for fc in answer.companies[:limit]:
             _store_candidate(conn, settings, actor, run_id, "gemini_search", fc, language, counts)
@@ -394,7 +452,8 @@ def run_gemini_search(conn: sqlite3.Connection, settings: Settings, actor: Curre
         _finish_run(conn, run_id, counts, entry_point=entry, units=units)
         audit.log(conn, "discovery.run", actor_user_id=actor.id, environment=settings.app_env,
                   entity_type="discovery_run", entity_id=run_id,
-                  details={"source": "gemini_search", "query": query, "searches": units, **counts})
+                  details={"source": "gemini_search", "query": query, "searches": units, "model": used,
+                           **counts})
     return run_id
 
 

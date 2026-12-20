@@ -15,23 +15,25 @@ Everything except Google Search discovery and Places works on a free Gemini key:
 
 The key in `.env` works for normal Gemini calls (catalogue import, research, drafting), but Google Search grounding answered **429 quota exceeded**: grounded search needs a key on a project with **billing enabled**.
 
-1. https://aistudio.google.com → *Get API key* → choose (or create) the Google Cloud project → *Set up billing*.
+1. https://aistudio.google.com → *Get API key* → choose (or create) the Google Cloud project. A free key cannot search with the normal models any more (see *Cost* below): grounded search needs billing, unless the Gemini Live trial shows a Live model can do it.
 2. Put the key in `.env` as `GEMINI_API_KEY`, and switch the source on: `DISCOVERY_GEMINI_SEARCH_ENABLED=true`.
 3. Check: `python -m app.cli discovery-status` should say *Ready* for Google Search via Gemini.
 4. Test: `python -m app.cli discover --source gemini --type tour_operator --location Madrid --language es --limit 5`
 
-Cost (Google's pricing page, 2026-12-05): grounding is not available on the free tier; on a paid project Gemini 3 models include 5,000 grounded prompts a month, then $14 per 1,000 search queries (one prompt can run several). The app's limits (`DISCOVERY_GEMINI_DAILY_LIMIT`, `DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT`, default 10 a day and 4,000 a month) keep you inside the free allowance; raising the monthly limit above it is your decision to pay. A 429 "quota" answer pauses the source until 08:00 UTC instead of retrying. Also set a budget alert on the project.
+Cost (Google's pricing and models pages, checked 2026-12-20): on the free tier, Gemini 3 Flash-Lite models cannot search (their free quota for it is 0), and Gemini 2.5 Flash and Flash-Lite, which could, are now closed to new API users ("no longer available to new users", seen on this project's key 2026-12-20). Google lists Google Search as supported on the free tier of the Live model `gemini-3.1-flash-live-preview`; `scripts/live_search_check.py` tests that on your key. On a paid project Gemini 3 models include 5,000 grounded prompts a month, then $14 per 1,000 search queries (one prompt can run several). The app tries the models in `GEMINI_SEARCH_MODELS` in order and moves on when one is at its limit, so with no billing every model is refused (quota 0) and the source rests until 08:00 UTC; a model Google has retired for the key rests for 30 days. The app's limits (`DISCOVERY_GEMINI_DAILY_LIMIT`, `DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT`, default 10 a day and 4,000 a month) keep you inside the free allowance; raising the monthly limit above it is your decision to pay. A 429 "quota" answer pauses the source until 08:00 UTC instead of retrying. Also set a budget alert on the project.
 
 Before using it in production, read the "Grounding with Google Search" section of the Gemini API terms: it restricts caching grounded results, collecting their links programmatically and using them to choose pages to crawl (see docs/DISCOVERY.md).
 
 ## 2. Places API (New)
 
-1. https://console.cloud.google.com → *APIs & Services* → *Enable APIs* → **Places API (New)**.
+**Use a separate Google Cloud project for Places**, not the one your Gemini key belongs to. Places needs a billing account; linking one to the Gemini key's project moves that project to the Gemini *paid* tier (Google requires a prepaid credit), and drafting and research would then be billed too. Billing is linked per project, so a Places-only project leaves the Gemini key on the free tier.
+
+1. https://console.cloud.google.com → new project (e.g. `oceanair-places`) → link the billing account → *APIs & Services* → *Enable APIs* → **Places API (New)**.
 2. *Credentials* → *Create credentials* → *API key* → *Restrict key* → API restrictions: Places API (New) only.
 3. `.env`: `GOOGLE_PLACES_API_KEY=...` and `DISCOVERY_PLACES_ENABLED=true`.
 4. Test: `python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT --limit 10`
 
-Cost: each search is one Text Search request asking for the website field, which Google bills as *Text Search Enterprise*: 1,000 free a month, then $35 per 1,000 (pricing page, 2026-12-05). The app asks for one page only (at most 20 results) and its limits (`DISCOVERY_PLACES_DAILY_LIMIT` 20, `DISCOVERY_PLACES_MONTHLY_LIMIT` 900) stay under the free allowance. In the Cloud console you can also cap *Places API (New) → Quotas → Text Search requests per day*.
+Cost: each search is one Text Search request asking for the website field, which Google bills as *Text Search Enterprise*: 1,000 free a month, then $35 per 1,000 (pricing page, 2026-12-05). The app asks for one page only (at most 20 results) and its limits (`DISCOVERY_PLACES_DAILY_LIMIT` 20, `DISCOVERY_PLACES_MONTHLY_LIMIT` 900) stay under the free allowance. Also set Google's own cap, which holds even if the key is used outside the app: *Places API (New) → Quotas → Text Search requests per day* = **30** (30 × 31 = 930, under the 1,000 free). A budget alert only sends an email; it does not stop charges.
 
 Terms: the app keeps the place id permanently and other Places data for 30 days only (`python -m app.cli purge-places` clears older data; schedule it weekly).
 

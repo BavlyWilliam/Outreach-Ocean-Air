@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from . import llm
 from .auth import CurrentUser
 from .config import Settings
+from . import language as lang
 from .language import GUIDANCE
 from .leads import check_email_domains, get_company
 from .matching import COUNTRY_REGION, approved_restaurants, match_company, stored_matches
@@ -32,7 +33,10 @@ OCEAN_AIR_FACTS = [
     "It designs its own experiences and trains its own guides.",
     "Destinations: UAE (Dubai, Abu Dhabi, Fujairah, Al Ain), Egypt (Cairo, Giza, Luxor, Aswan, Hurghada, "
     "Sharm El Sheikh, Alexandria), Morocco (Morocco Collection 2026-27: nine journeys from Marrakech to "
-    "the Sahara), Croatia (Dubrovnik), Qatar (Doha) and Oman.",
+    "the Sahara), Croatia (Dubrovnik) and Oman.",
+    "Qatar: desert safaris near Doha only. OceanAir is not otherwise open in Qatar: never list Qatar among its "
+    "destinations, and never offer city tours, itineraries or other services there. Mention the Doha desert "
+    "safari only when it suits this partner.",
     "Products: desert safaris, city and cultural tours, multi-day journeys guided end to end, dining "
     "experiences, corporate and group experiences.",
     "Al Khayma is Ocean Air's Emirati heritage dining brand: Al Khayma Heritage Restaurant in Dubai and "
@@ -76,7 +80,14 @@ KIND_RULES = {
 class DraftOut(BaseModel):
     subject: str | None = Field(default=None, max_length=120)
     body: str = Field(min_length=20, max_length=2500)
+    # Two-language emails only (Brazil): the body's faithful English translation.
+    body_en: str | None = Field(default=None, max_length=2500)
     product_ids: list[int] = Field(default_factory=list, max_length=3)
+
+
+TRANSLATION_RULE = ("TRANSLATION: also return body_en, a faithful and natural English translation of the body: "
+                    "same paragraphs, same meaning, nothing added or left out. The subject stays in {language} only. "
+                    "Do not put the translation inside body.")
 
 
 FALLBACK = {
@@ -113,6 +124,15 @@ FALLBACK = {
         "Gentile team di {company},\n\nLe riscrivo nel caso il mio messaggio precedente sia andato perso. "
         "Se vi interessa ampliare la vostra offerta negli Emirati, in Egitto o in Marocco, Le invio "
         "volentieri il nostro catalogo per agenzie.\n\nPotrebbe esserLe utile?"),
+    ("pt", "first_contact"): ("Experiências nos Emirados, no Egito e no Marrocos para a {company}",
+        "Prezada equipe da {company},\n\nsou {sender}, da OceanAir Travels, operadora com sede em Dubai desde "
+        "2010. Criamos nossas próprias experiências e formamos nossos guias nos Emirados, no Egito e no "
+        "Marrocos, além da Croácia e de Omã.\n\nAlgumas delas podem interessar aos seus clientes, por exemplo: "
+        "{products}.\n\nVocê gostaria de receber nosso catálogo para agências ou conversar 15 minutos esta semana?"),
+    ("pt", "follow_up"): ("Re: {subject}",
+        "Prezada equipe da {company},\n\nescrevo novamente caso minha mensagem anterior tenha se perdido. Se "
+        "vocês tiverem interesse em ampliar a oferta nos Emirados, no Egito ou no Marrocos, terei prazer em "
+        "enviar nosso catálogo para agências.\n\nIsso seria útil?"),
     ("en", "follow_up"): ("Re: {subject}",
         "Dear {company} team,\n\nI am following up in case my earlier note got buried. If expanding your "
         "UAE, Egypt or Morocco offer is of interest, I would be glad to send our partner catalogue.\n\n"
@@ -122,18 +142,20 @@ FALLBACK = {
 
 # Our regions and the names partners use for them, to check what a partner lists.
 REGION_NAMES = {
-    "uae": ("uae", "u.a.e", "emirates", "emiratos", "emirati", "eau", "e.a.u", "dubai", "dubái",
+    "uae": ("uae", "u.a.e", "emirates", "emiratos", "emirati", "emirados", "eau", "e.a.u", "dubai", "dubái",
             "abu dhabi", "abu dabi", "al ain"),
-    "egypt": ("egypt", "egipto", "egitto", "cairo", "luxor", "aswan", "asuán", "assuan", "hurghada",
-              "sharm", "nile", "nilo", "giza", "alexandria", "alejandría", "alessandria d'egitto"),
-    "morocco": ("morocco", "marruecos", "marocco", "marrakech", "marrakesh", "fez", "fès",
-                "chefchaouen", "essaouira", "merzouga"),
-    "croatia": ("croatia", "croacia", "croazia", "dubrovnik"),
-    "oman": ("oman", "omán", "muscat", "mascate", "salalah"),
+    "egypt": ("egypt", "egipto", "egitto", "egito", "cairo", "luxor", "aswan", "asuán", "assuan", "assuã",
+              "hurghada", "sharm", "nile", "nilo", "giza", "gizé", "alexandria", "alejandría",
+              "alessandria d'egitto"),
+    "morocco": ("morocco", "marruecos", "marocco", "marrocos", "marrakech", "marrakesh", "marraquexe", "fez",
+                "fès", "chefchaouen", "essaouira", "merzouga"),
+    "croatia": ("croatia", "croacia", "croazia", "croácia", "dubrovnik"),
+    "oman": ("oman", "omán", "omã", "muscat", "mascate", "salalah"),
     "qatar": ("qatar", "catar", "doha"),
 }
 REGION_LABEL = {"uae": "the UAE (Dubai, Abu Dhabi)", "egypt": "Egypt", "morocco": "Morocco",
-                "croatia": "Croatia (Dubrovnik)", "oman": "Oman", "qatar": "Qatar"}
+                "croatia": "Croatia (Dubrovnik)", "oman": "Oman",
+                "qatar": "Qatar (desert safaris near Doha only)"}
 
 
 def listed_regions(destinations: list[str]) -> list[str]:
@@ -213,12 +235,16 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
     if asset_ids is None and channel == "email" and kind == "first_contact":
         asset_ids = suggest_assets(conn, company, language)
 
+    second = lang.translation_language(language) if channel == "email" else None
     if model is None:
-        subj_t, body_t = FALLBACK.get((language, kind)) or FALLBACK[("en", kind if kind in
-                                                                    ("first_contact", "follow_up") else "first_contact")]
+        base = kind if kind in ("first_contact", "follow_up") else "first_contact"
+        subj_t, body_t = FALLBACK.get((language, kind)) or FALLBACK[("en", base)]
         names = ", ".join(p["title"] for p in allowed[:2]) or "—"
         subject = subj_t.format(company=company["name"], subject=previous["subject"] if previous else "")
         body = body_t.format(company=company["name"], sender=sender, products=names)
+        if second and (language, kind) in FALLBACK:
+            body = lang.with_translation(body, FALLBACK[(second, base)][1].format(
+                company=company["name"], sender=sender, products=names), language)
         product_ids = [p["id"] for p in allowed[:2]]
         ai = False
     else:
@@ -236,6 +262,7 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
         }
         prompt = "\n".join([
             f"LANGUAGE: {language}. {GUIDANCE.get(language, GUIDANCE['en'])}",
+            TRANSLATION_RULE.format(language=language) if second else "",
             f"CHANNEL: {CHANNEL_RULES[channel]}",
             f"PURPOSE: {KIND_RULES.get(kind, KIND_RULES['first_contact'])}",
             f"SENDER: {sender}, OceanAir Travels.",
@@ -255,6 +282,8 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
                            purpose=f"drafting.{kind}.{channel}", source_ref=f"company:{company_id}")
         subject = out.subject if channel == "email" else None
         body, product_ids, ai = out.body, out.product_ids, True
+        if second:   # no translation from the AI: the "translation" check blocks the draft
+            body = lang.with_translation(lang.split_translation(body)[0], out.body_en, language)
 
     return create_message(conn, settings, actor, company_id=company_id, contact_id=contact_id,
                           channel=channel, kind=kind, language=language, subject=subject, body=body,
@@ -262,4 +291,47 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
                           follow_up_of=follow_up_of, follow_up_step=follow_up_step)
 
 
-__all__ = ["draft_outreach", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]
+def best_email_contact(conn: sqlite3.Connection, company_id: int) -> int | None:
+    """The contact a first email goes to: a named person before a generic address (info@ ...),
+    then the oldest. None when the company has no contact with an email address."""
+    row = conn.execute("SELECT id FROM contacts WHERE company_id=? AND email IS NOT NULL AND email != ''"
+                       " ORDER BY is_generic_address, (full_name IS NULL), id LIMIT 1", (company_id,)).fetchone()
+    return row["id"] if row else None
+
+
+def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, model: llm.JSONModel | None,
+               company_ids: list[int], *, progress=None) -> dict:
+    """"Create drafts" on the Companies list: one first-contact email per company, in the
+    company's language, to its best email contact. Skips a company that already has a first
+    contact under way or sent, or no email contact. Never stops on one bad company.
+    Returns {"created": [{"company_id", "message_id", "company"}], "skipped": [{"company_id",
+    "company", "reason"}]}."""
+    actor.require(Perm.DRAFTS_CREATE)
+    out: dict = {"created": [], "skipped": []}
+    for i, cid in enumerate(company_ids, start=1):
+        name = (conn.execute("SELECT name FROM companies WHERE id=?", (cid,)).fetchone() or {"name": f"#{cid}"})["name"]
+        if progress:
+            progress(i - 1, len(company_ids), name)
+        skip = (lambda reason: out["skipped"].append({"company_id": cid, "company": name, "reason": reason}))
+        existing = conn.execute("SELECT id, status FROM messages WHERE company_id=? AND kind='first_contact'"
+                                " AND status NOT IN ('cancelled','rejected') ORDER BY id DESC LIMIT 1",
+                                (cid,)).fetchone()
+        if existing:
+            skip(f"already has a first contact (#{existing['id']}, {existing['status']})")
+            continue
+        contact = best_email_contact(conn, cid)
+        if contact is None:
+            skip("no contact with an email address (add one on its Contacts tab)")
+            continue
+        try:
+            mid = draft_outreach(conn, settings, actor, model, company_id=cid, contact_id=contact)
+        except Exception as e:   # LLM quota, visibility, validation: report and carry on
+            skip(str(e)[:300])
+            continue
+        out["created"].append({"company_id": cid, "message_id": mid, "company": name})
+    if progress:
+        progress(len(company_ids), len(company_ids), "done")
+    return out
+
+
+__all__ = ["draft_outreach", "draft_many", "best_email_contact", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]

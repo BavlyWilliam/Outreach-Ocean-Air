@@ -78,7 +78,7 @@ python -m app.cli research --pending 10
 
 | Item | Why | Guide |
 |---|---|---|
-| Billing on the Gemini API project (optional) + `DISCOVERY_GEMINI_SEARCH_ENABLED=true` | Google Search grounding is not available on the free tier; free-tier AI runs on lite models with fallback | docs/SETUP-GOOGLE.md, docs/DISCOVERY.md |
+| `DISCOVERY_GEMINI_SEARCH_ENABLED=true` (billing optional) | Needs billing (Gemini 2.5 is closed to new users; Gemini 3 has no free search); the app tries `GEMINI_SEARCH_MODELS` in order | docs/SETUP-GOOGLE.md, docs/DISCOVERY.md |
 | Places API key (optional) + `DISCOVERY_PLACES_ENABLED=true` | Places discovery needs a billing account; OpenStreetMap is the free alternative | docs/SETUP-GOOGLE.md, docs/DISCOVERY.md |
 | Gmail OAuth client + `gmail-connect` | Sending and reply sync from your mailbox | docs/SETUP-GOOGLE.md |
 | Legal check of email outreach rules per country | Spain, Italy, UAE, Latin America differ | ARCHITECTURE.md, Compliance |

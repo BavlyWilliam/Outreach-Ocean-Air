@@ -24,6 +24,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pydantic import BaseModel, Field, field_validator
 
 from . import audit
+from . import language as lang
 from .approvals import content_hash, quote_approval_refusal
 from .auth import CurrentUser
 from .config import Settings
@@ -308,14 +309,15 @@ _LABELS = {
     "es": ("Cotización", "Válida hasta", "Descripción", "Cant.", "Precio unitario", "Total", "Precios en"),
     "it": ("Preventivo", "Valido fino al", "Descrizione", "Q.tà", "Prezzo unitario", "Totale", "Prezzi in"),
     "ar": ("عرض سعر", "صالح حتى", "الوصف", "الكمية", "سعر الوحدة", "الإجمالي", "الأسعار بعملة"),
+    "pt": ("Cotação", "Válida até", "Descrição", "Qtd.", "Preço unitário", "Total", "Preços em"),
 }
 
 
-def render_quote_text(conn: sqlite3.Connection, quote_id: int) -> str:
-    """The quotation as text in the partner's language, for the approved quote email."""
+def render_quote_text(conn: sqlite3.Connection, quote_id: int, language: str | None = None) -> str:
+    """The quotation as text in the partner's language (or `language`), for the approved quote email."""
     q = conn.execute("SELECT q.*, c.name AS company FROM quotes q JOIN companies c ON c.id=q.company_id"
                      " WHERE q.id=?", (quote_id,)).fetchone()
-    t, valid, desc, qty, unit, total, cur = _LABELS.get(q["language_code"], _LABELS["en"])
+    t, valid, desc, qty, unit, total, cur = _LABELS.get(language or q["language_code"], _LABELS["en"])
     lines = [f"{t} OA-Q{q['id']:05d} · {q['company']}", f"{valid}: {q['valid_until']}", ""]
     for ln in active_lines(conn, quote_id):
         lines.append(f"- {ln['description']} · {qty} {ln['quantity']} · {unit} {fmt(ln['unit_price_minor'])}"
@@ -331,6 +333,7 @@ _INTRO = {
     "es": "Estimado socio:\n\nTal como acordamos, le enviamos nuestra cotización.",
     "it": "Gentile partner,\n\ncome concordato, Le inviamo il nostro preventivo.",
     "ar": "شريكنا العزيز،\n\nكما اتفقنا، نرسل إليكم عرض السعر أدناه.",
+    "pt": "Prezado parceiro,\n\nconforme combinado, enviamos abaixo nossa cotação.",
 }
 
 
@@ -343,13 +346,18 @@ def create_quote_message(conn: sqlite3.Connection, settings: Settings, actor: Cu
     if refusal:
         raise PricingError(refusal)
     q = conn.execute("SELECT * FROM quotes WHERE id=?", (quote_id,)).fetchone()
-    intro = intro or _INTRO.get(q["language_code"], _INTRO["en"])
-    subjects = {"en": "Quotation", "es": "Cotización", "it": "Preventivo", "ar": "عرض سعر"}
+    language = q["language_code"]
+    body = f"{intro or _INTRO.get(language, _INTRO['en'])}\n\n{render_quote_text(conn, quote_id)}"
+    second = lang.translation_language(language) if channel == "email" else None
+    if second:   # Brazil: the same quotation again in English under the Portuguese one
+        body = lang.with_translation(body, f"{_INTRO[second]}\n\n{render_quote_text(conn, quote_id, second)}",
+                                     language)
+    subjects = {"en": "Quotation", "es": "Cotización", "it": "Preventivo", "ar": "عرض سعر", "pt": "Cotação"}
     return messages.create(
         conn, settings, actor, company_id=q["company_id"], contact_id=q["contact_id"], channel=channel,
-        kind="quote", language=q["language_code"],
-        subject=f"{subjects.get(q['language_code'], 'Quotation')} OA-Q{quote_id:05d} · OceanAir Travels",
-        body=f"{intro}\n\n{render_quote_text(conn, quote_id)}", quote_id=quote_id)
+        kind="quote", language=language,
+        subject=f"{subjects.get(language, 'Quotation')} OA-Q{quote_id:05d} · OceanAir Travels",
+        body=body, quote_id=quote_id)
 
 
 def set_quote_outcome(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, quote_id: int,

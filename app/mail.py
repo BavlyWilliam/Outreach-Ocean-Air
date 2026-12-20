@@ -90,7 +90,7 @@ def render_email(*, body: str, signature_lines: list[str], opt_out: str,
         ' style="max-width:600px;background:#ffffff;border-radius:6px;padding:24px;font-family:Arial,'
         'Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2a33">'
         f'{imgs}<tr><td>{body_html}<p style="margin:18px 0 0 0;color:#3A3D3F">{sig}{link}'
-        f'</p><p style="margin:22px 0 0 0;font-size:12px;color:#808283">{html.escape(opt_out)}</p>'
+        f'</p><p style="margin:22px 0 0 0;font-size:12px;color:#808283">{html.escape(opt_out).replace(chr(10), "<br>")}</p>'
         '</td></tr></table></td></tr></table></body></html>')
     return text, doc
 

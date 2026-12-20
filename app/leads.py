@@ -395,12 +395,23 @@ def visible_companies_sql(actor: CurrentUser) -> tuple[str, list]:
     return "", []
 
 
+COMPANY_SORTS = {
+    "score": "coalesce(c.score,-1) DESC, c.id DESC",      # compatibility score, best first
+    "newest": "c.id DESC",
+    "name": "c.name COLLATE NOCASE, c.id",
+}
+
+
 def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str | None = None,
                    status: str | None = None, assigned: int | None = None,
-                   search: str | None = None, limit: int = 500) -> list[sqlite3.Row]:
+                   search: str | None = None, sort: str = "score", limit: int = 500) -> list[sqlite3.Row]:
+    """first_contact: the status of the company's current first-contact message (draft,
+    submitted, approved, sent ...), or None when it has none yet."""
     extra, args = visible_companies_sql(actor)
     sql = ("SELECT c.id, c.name, c.domain, c.company_type_code AS type, c.country_iso2 AS country,"
            " c.city, c.market_code AS market, c.preferred_language AS language, c.status, c.score,"
+           " (SELECT m.status FROM messages m WHERE m.company_id=c.id AND m.kind='first_contact'"
+           "  AND m.status NOT IN ('cancelled','rejected') ORDER BY m.id DESC LIMIT 1) AS first_contact,"
            " u.full_name AS assigned_to, c.lead_source, c.updated_at FROM companies c"
            " LEFT JOIN users u ON u.id = c.assigned_user_id WHERE 1=1" + extra)
     for col, val in (("c.market_code", market), ("c.status", status), ("c.assigned_user_id", assigned)):
@@ -410,7 +421,7 @@ def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str 
     if search:
         sql += " AND (c.name LIKE ? OR c.domain LIKE ?)"
         args += [f"%{search}%", f"%{search}%"]
-    return conn.execute(sql + " ORDER BY coalesce(c.score,-1) DESC, c.id DESC LIMIT ?",
+    return conn.execute(sql + f" ORDER BY {COMPANY_SORTS.get(sort, COMPANY_SORTS['score'])} LIMIT ?",
                         (*args, limit)).fetchall()
 
 

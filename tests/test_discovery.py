@@ -125,7 +125,8 @@ def test_source_status_says_what_each_source_needs_and_costs(conn, settings):
     rows = {r["code"]: r for r in guard.source_status(conn, cfg(settings, places_monthly_limit=5000))}
     assert set(rows) == {"openstreetmap", "gemini_search", "google_places", "csv"}
     assert (rows["openstreetmap"]["key"], rows["openstreetmap"]["billing"]) == ("not needed", "not needed")
-    assert (rows["gemini_search"]["key"], rows["gemini_search"]["billing"]) == ("set", "required")
+    assert (rows["gemini_search"]["key"], rows["gemini_search"]["billing"]) == ("set", "optional (free tier: Gemini 2.5)")
+    assert rows["gemini_search"]["models"].startswith("gemini-3.5-flash-lite → gemini-3.1-flash-lite")
     assert rows["gemini_search"]["status"] == "Ready" and rows["gemini_search"]["this_month"] == "0 / 4000"
     assert "paid usage possible" in rows["google_places"]["status"]     # 5,000 > 1,000 free a month
     assert rows["csv"]["status"] == "Ready"
@@ -253,6 +254,107 @@ def test_free_tier_grounding_says_billing_is_needed(conn, settings, team, monkey
         discovery.run_gemini_search(conn, s, amira, discovery.gemini_grounded_transport(s),
                                     company_type="tour_operator", location="Madrid", language="es")
     assert guard.pause_of(conn, "gemini_search")["paused_until"].endswith("T08:00:00Z")
+
+
+# ----------------------------------------------------------------- several search models, in order
+
+def refusing(err):
+    """A fake grounded model that always refuses with `err`; .calls counts the attempts."""
+    def model(system, prompt):
+        model.calls += 1
+        raise err
+    model.calls = 0
+    return model
+
+
+def test_a_model_at_its_limit_is_skipped_and_the_next_one_searches(conn, settings, team):
+    _, amira = team
+    s = cfg(settings)
+    first = refusing(discovery.SourceRefused("quota is 0", until_reset=True))
+    second = grounded(ATLAS)
+    chain = discovery.SearchChain([("gemini-3.5-flash-lite", first), ("gemini-2.5-flash-lite", second)])
+    run_id = discovery.run_gemini_search(conn, s, amira, chain, company_type="tour_operator",
+                                         location="Madrid", language="es")
+    assert (first.calls, second.calls) == (1, 1)
+    assert conn.execute("SELECT status, created FROM discovery_runs WHERE id=?", (run_id,)).fetchone()[:] == ("done", 1)
+    assert guard.pause_of(conn, guard.model_key("gemini-3.5-flash-lite"))["paused_until"].endswith("T08:00:00Z")
+    assert guard.pause_of(conn, "gemini_search") is None              # the source itself keeps working
+    assert conn.execute("SELECT model FROM llm_calls ORDER BY id DESC").fetchone()[0] == "gemini-2.5-flash-lite"
+    # Next search: the paused model is not asked again.
+    discovery.run_gemini_search(conn, s, amira, chain, company_type="dmc", location="Sevilla", language="es")
+    assert (first.calls, second.calls) == (1, 2)
+    assert "gemini-3.5-flash-lite (paused until 08:00 UTC)" in guard.source_status(
+        conn, s.model_copy(update={"gemini_search_models": ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite")})
+    )[1]["models"]
+
+
+def test_a_retired_model_is_skipped_too(conn, settings, team):
+    _, amira = team
+    gone = refusing(discovery.DiscoveryError("Google Search grounding (Gemini) HTTP 404: model not found"))
+    chain = discovery.SearchChain([("gemini-old", gone), ("gemini-2.5-flash", grounded(ATLAS))])
+    discovery.run_gemini_search(conn, cfg(settings), amira, chain, company_type="tour_operator",
+                                location="Madrid", language="es")
+    assert guard.pause_of(conn, guard.model_key("gemini-old")) is not None
+
+
+def test_a_model_google_closed_to_new_users_rests_for_30_days(conn, settings, team):
+    """The 2026-12-20 laptop run: Gemini 2.5 answered HTTP 404 'no longer available to new users'."""
+    _, amira = team
+    closed = refusing(discovery.DiscoveryError(
+        "Google Search grounding (Gemini) HTTP 404: This model models/gemini-2.5-flash-lite is no longer "
+        "available to new users. Please update your code to use a newer model."))
+    chain = discovery.SearchChain([("gemini-2.5-flash-lite", closed), ("gemini-3.5-flash-lite", grounded(ATLAS))])
+    discovery.run_gemini_search(conn, cfg(settings), amira, chain, company_type="tour_operator",
+                                location="Madrid", language="es")
+    until = guard._parse(guard.pause_of(conn, guard.model_key("gemini-2.5-flash-lite"))["paused_until"])
+    assert (until - datetime.now(timezone.utc)).days >= 29
+
+
+def test_quota_zero_is_recognised_even_late_in_googles_message():
+    """Google puts 'limit: 0' after a long preamble; it used to be cut off at 300 characters."""
+    long_msg = ("You exceeded your current quota, please check your plan and billing details. For more "
+                "information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits. To monitor "
+                "your current usage, head to: https://ai.dev/rate-limit. " + "x" * 200 +
+                "\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests,"
+                " limit: 0, model: gemini-3.5-flash-lite")
+    err = discovery.google_api_error("Google Search grounding (Gemini)", 429,
+                                     json.dumps({"error": {"code": 429, "message": long_msg}}))
+    assert isinstance(err, discovery.SourceRefused) and "quota is 0" in str(err)
+
+
+def test_when_every_model_is_at_its_limit_the_source_rests_until_the_first_is_free(conn, settings, team):
+    _, amira = team
+    s = cfg(settings)
+    a = refusing(discovery.SourceRefused("per minute", pause_seconds=120))
+    b = refusing(discovery.SourceRefused("quota is 0", until_reset=True))
+    chain = discovery.SearchChain([("m-a", a), ("m-b", b)])
+    with pytest.raises(discovery.SourceRefused, match="No Gemini search model is available"):
+        discovery.run_gemini_search(conn, s, amira, chain, company_type="tour_operator", location="Madrid",
+                                    language="es")
+    pause = guard._parse(guard.pause_of(conn, "gemini_search")["paused_until"])
+    free_a = guard._parse(guard.pause_of(conn, guard.model_key("m-a"))["paused_until"])     # in 2 minutes
+    free_b = guard._parse(guard.pause_of(conn, guard.model_key("m-b"))["paused_until"])     # at 08:00 UTC
+    assert abs((pause - free_a).total_seconds()) <= 2 and pause < free_b    # rests until m-a is free again
+    assert conn.execute("SELECT status FROM discovery_runs").fetchone()[0] == "failed"
+    # An error that is not about the model (bad answer, network) stops the search at once.
+    with transaction(conn):
+        conn.execute("DELETE FROM discovery_pauses")
+    broken = refusing(discovery.DiscoveryError("Could not reach Google: offline"))
+    nxt = grounded(ATLAS)
+    with pytest.raises(discovery.DiscoveryError, match="offline"):
+        discovery.run_gemini_search(conn, s, amira, discovery.SearchChain([("m-a", broken), ("m-b", nxt)]),
+                                    company_type="dmc", location="Sevilla", language="es")
+    assert nxt.calls == 0
+
+
+def test_search_models_come_from_env(monkeypatch, tmp_path):
+    s = load_settings(app_env="test", database_path=tmp_path / "x.sqlite3", token_pepper="x" * 48)
+    assert s.gemini_search_models == ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GEMINI_SEARCH_MODELS", "gemini-2.5-flash-lite, gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_SEARCH_MODEL", "gemini-3.5-flash")        # an older .env line goes first
+    s = load_settings(app_env="test", database_path=tmp_path / "x.sqlite3", token_pepper="x" * 48)
+    assert s.gemini_search_models == ("gemini-3.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash")
+    assert s.gemini_search_model == "gemini-3.5-flash"
 
 
 def test_per_minute_rate_limit_pauses_briefly(conn, settings, team, monkeypatch):

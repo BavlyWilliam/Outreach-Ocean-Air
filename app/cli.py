@@ -16,6 +16,7 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli import-file catalogue_data/morocco_collection_2026_27.json
     python -m app.cli import-website [--limit 5] [--refresh]   new pages only, unless --refresh
     python -m app.cli import-restaurant --url URL --menu-url URL --destination dubai
+        (both read every page with Gemini: off unless CATALOGUE_AI_IMPORT=true; use import-file)
     python -m app.cli register-assets                 the 10 email banners (as drafts)
   Leads
     python -m app.cli discover --type tour_operator --location Madrid --country ES --language es   (OpenStreetMap, free)
@@ -38,6 +39,7 @@ Usage (from the project folder, with the virtual environment active):
   Going live (once, System Owner; also in the app: Settings → Live sending)
     python -m app.cli reset-test-drafts               unlink [TEST] Gmail drafts from approved emails
     python -m app.cli add-default-banners             banner on unsent first contacts that have none
+    python -m app.cli fix-qatar-drafts                Qatar out of unsent drafts' destination lists (safaris only)
   Operations
     python -m app.cli report [--by market|language|country|assigned_user|lead_source]
     python -m app.cli backup
@@ -116,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("new-secret", "init-db", "create-owner", "create-user",
                  "reset-owner-password", "register-assets", "gmail-connect", "sync-inbox", "followups",
-                 "backup", "purge-places", "reset-test-drafts", "add-default-banners"):
+                 "backup", "purge-places", "reset-test-drafts", "add-default-banners", "fix-qatar-drafts"):
         sub.add_parser(name)
     sub.add_parser("set-password").add_argument("--email", required=True)
     sub.add_parser("deactivate").add_argument("--email", required=True)
@@ -152,9 +154,9 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--country", default=None, help="ISO country code to avoid same-named cities, e.g. ES")
     d.add_argument("--type", required=True, help="tour_operator, travel_agency, dmc, ...")
     d.add_argument("--location", required=True)
-    d.add_argument("--language", required=True, choices=["es", "it", "en", "ar"])
+    d.add_argument("--language", required=True, choices=["es", "it", "en", "ar", "pt"])
     d.add_argument("--region", default=None, help="ISO country code for Places, e.g. ES, IT, AE")
-    d.add_argument("--market", default=None, choices=["ES_LATAM", "IT", "UAE"])
+    d.add_argument("--market", default=None, choices=["ES_LATAM", "IT", "UAE", "BR"])
     d.add_argument("--limit", type=int, default=None, help="results at most (capped by DISCOVERY_MAX_RESULTS)")
     d.add_argument("--force", action="store_true",
                    help="run a billed search again even if the same search ran in the last DISCOVERY_REPEAT_DAYS")
@@ -268,6 +270,14 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
         for x in r["skipped"]:
             print(f"  #{x['id']} {x['company']}: not changed, {x['reason']}")
         print(f"Banner added to {len(r['added'])} emails.")
+    elif a.cmd == "fix-qatar-drafts":
+        from . import live_prep
+        r = live_prep.fix_qatar_mentions(c, s, _owner(s, c))
+        for x in r["fixed"]:
+            print(f"  #{x['id']} {x['company']}: Qatar taken out of the destination list")
+        for x in r["check"]:
+            print(f"  #{x['id']} {x['company']}: {x['reason']}")
+        print(f"{len(r['fixed'])} drafts fixed, {len(r['check'])} to check by hand.")
     elif a.cmd == "check-email-domains":
         from . import leads
         _user(s, c)
@@ -283,6 +293,10 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
         from .importers.catalogue_file import import_file
         print("Imported as drafts:", import_file(c, s, _owner(s, c), a.path),
               "\nReview them on the Catalogue page.")
+    elif a.cmd in ("import-website", "import-restaurant") and not s.catalogue_ai_import:
+        sys.exit(f"{a.cmd} reads every page with Gemini and is switched off (CATALOGUE_AI_IMPORT is not true), "
+                 "so it cannot use up the AI quota. Import a reviewed catalogue file instead: "
+                 "python -m app.cli import-file catalogue_data/<file>.json")
     elif a.cmd == "import-website":
         from . import llm
         from .importers.website import import_site
@@ -310,7 +324,7 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
                                            country_iso2=a.country or a.region, market_code=a.market,
                                            limit=a.limit)
         elif a.source == "gemini":
-            run = discovery.run_gemini_search(c, s, user, discovery.gemini_grounded_transport(s),
+            run = discovery.run_gemini_search(c, s, user, discovery.gemini_search_chain(s),
                                               company_type=a.type, location=a.location, language=a.language,
                                               market_code=a.market, limit=a.limit, force=a.force)
         else:

@@ -7,8 +7,8 @@ database file so test data can never leak into production.
 Outbound safety: OUTBOUND_MODE=test sends every email to TEST_EMAIL_ADDRESS
 only (the real recipient is shown in the subject). "live" is refused unless
 APP_ENV=prod, so a development copy can never email a real partner.
-Whether the app may send by itself (instead of only placing Gmail drafts) is a
-separate, owner-only switch kept in the database (app/outreach_control.py).
+The app sends by itself only when the System Owner presses "Approve and send"
+(or "Approve all and send"); plain approval places a Gmail draft.
 """
 from __future__ import annotations
 
@@ -89,12 +89,19 @@ class Settings(BaseModel):
     gemini_model: str = "gemini-3.5-flash"              # drafting outreach (quality matters)
     gemini_light_model: str = "gemini-3.5-flash-lite"   # extraction, research, classification
     gemini_fallback_models: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-flash-lite-latest")
-    gemini_search_model: str = "gemini-3.5-flash"
+    gemini_search_model: str = "gemini-3.5-flash-lite"   # first of gemini_search_models (logs)
+    # Lead search tries these in order; a model at its limit is skipped until it resets.
+    gemini_search_models: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
     google_places_api_key: str = Field(default="", repr=False)
     gmail_client_secrets: Path = SECRETS_DIR / "gmail_client_secret.json"
     test_email_address: str = ""
     outbound_mode: Literal["test", "live"] = "test"
     daily_email_limit: int = Field(default=100, ge=1, le=500)   # emails per sending mailbox per day
+    send_gap_seconds: float = Field(default=5, ge=0, le=300)    # "Approve all and send": pause between two emails
+    # Reading catalogues (website product pages, restaurant menus) with Gemini costs one AI
+    # request per page and used up the free quota. Off: catalogues are imported from a
+    # reviewed JSON file (python -m app.cli import-file). CATALOGUE_AI_IMPORT=true turns it on.
+    catalogue_ai_import: bool = False
     followup_days: tuple[int, int] = (4, 10)
     # After an approval, place the email straight in the assigned seller's Gmail Drafts
     # (their own mailbox, never sent by the app). Off: the seller presses "Create Gmail draft".
@@ -133,6 +140,22 @@ def _in_project(p: str | Path) -> Path:
     return p if p.is_absolute() else PROJECT_ROOT / p
 
 
+# Gemini 2.5 Flash / Flash-Lite are closed to new API users (Google, 2026), so they are not
+# defaults; a key that still has them can list them in GEMINI_SEARCH_MODELS.
+DEFAULT_SEARCH_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
+
+def _search_models() -> dict:
+    """GEMINI_SEARCH_MODELS (comma list) is the order lead search tries models in. A single
+    GEMINI_SEARCH_MODEL from older .env files goes first. Google Search grounding on Gemini 3
+    Flash-Lite needs a project with billing (the free tier's quota for it is 0), and Gemini 2.5
+    is closed to new API users, so on a free key every model here is refused (2026-12-20)."""
+    listed = [m.strip() for m in os.getenv("GEMINI_SEARCH_MODELS", "").split(",") if m.strip()]
+    first = (os.getenv("GEMINI_SEARCH_MODEL") or "").strip()
+    chain = tuple(dict.fromkeys([*([first] if first else []), *(listed or DEFAULT_SEARCH_MODELS)]))
+    return {"gemini_search_models": chain, "gemini_search_model": chain[0]}
+
+
 def load_settings(env_file: Path | None = None, **overrides) -> Settings:
     """Build Settings from .env + environment, with optional overrides (tests)."""
     load_dotenv(env_file or PROJECT_ROOT / ".env", override=False)
@@ -150,13 +173,15 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
         "gemini_light_model": os.getenv("GEMINI_LIGHT_MODEL", "gemini-3.5-flash-lite"),
         "gemini_fallback_models": tuple(m.strip() for m in os.getenv(
             "GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-flash-lite-latest").split(",") if m.strip()),
-        "gemini_search_model": os.getenv("GEMINI_SEARCH_MODEL", "gemini-3.5-flash"),
+        **_search_models(),
         "google_places_api_key": os.getenv("GOOGLE_PLACES_API_KEY", ""),
         "gmail_client_secrets": _in_project(os.getenv("GMAIL_CLIENT_SECRETS")
                                             or SECRETS_DIR / "gmail_client_secret.json"),
         "test_email_address": os.getenv("TEST_EMAIL_ADDRESS", ""),
         "outbound_mode": os.getenv("OUTBOUND_MODE", "test"),
         "daily_email_limit": int(os.getenv("DAILY_EMAIL_LIMIT", "100")),
+        "send_gap_seconds": float(os.getenv("SEND_GAP_SECONDS", "5")),
+        "catalogue_ai_import": _env_bool("CATALOGUE_AI_IMPORT"),
         "company_website": os.getenv("COMPANY_WEBSITE", "").strip(),
         "followup_days": (int(days[0]), int(days[1])),
         "session_ttl_minutes": int(os.getenv("SESSION_TTL_MINUTES", "480")),

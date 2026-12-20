@@ -16,9 +16,8 @@ from ui.common import (LANG_NAMES, flash, mail_provider, model, report_auto_draf
 
 def render(conn, settings, user) -> None:
     connected = gmail_token_path(user.id).exists()
-    live = outreach_control.live_sending(conn) is not None
     theme.page_header("Outreach", "Draft, approve and send: every message is approved before it reaches a partner.",
-                      theme.sending_chips(settings, connected, live))
+                      theme.sending_chips(settings, connected))
     flash()
     if not connected:
         st.caption("To connect Gmail, in the terminal: python -m app.cli gmail-connect")
@@ -66,6 +65,7 @@ def approval_centre(conn, settings, user, queue) -> None:
     if not queue:
         st.info("Nothing is waiting for approval.", icon=":material/task_alt:")
         return
+    _approve_all_bar(conn, settings, user, queue)
     for q in queue:
         with st.expander(f"#{q['id']} · {q['company']} · {q['kind'].replace('_', ' ')} · "
                          f"{LANG_NAMES.get(q['language_code'], q['language_code'])} · by {q['author']}",
@@ -77,8 +77,9 @@ def approval_centre(conn, settings, user, queue) -> None:
             comment = st.text_input("Comment (required to reject or request changes)", key=f"cm{q['id']}")
             confirmed = _send_confirm(conn, settings, user, q, key=f"sc{q['id']}")
             row = st.container(horizontal=True)
-            if row.button("Approve", key=f"ap{q['id']}", type="primary", icon=":material/check:",
-                          help="Approve. The email goes to the seller's Gmail Drafts; it is sent from Gmail."):
+            if row.button("Approve → Gmail Drafts" if q["channel"] == "email" else "Approve", key=f"ap{q['id']}",
+                          type="primary", icon=":material/check:",
+                          help="Approve. An email goes to the seller's Gmail Drafts and is sent from Gmail."):
                 # Approve, then (AUTO_GMAIL_DRAFT_ON_APPROVE) place it in the seller's Gmail Drafts.
                 report_auto_draft(run_action(lambda: messages.approve_and_place_draft(
                     conn, settings, user, q["id"], comment,
@@ -95,12 +96,49 @@ def approval_centre(conn, settings, user, queue) -> None:
                 run_action(lambda: messages.reject(conn, settings, user, q["id"], comment), "Rejected.")
 
 
+def _approve_all_bar(conn, settings, user, queue) -> None:
+    """Two buttons for the whole queue: approve everything into Gmail Drafts, or (owner)
+    approve and send every email now."""
+    mine = [q for q in queue if q["can_approve"]]
+    if len(mine) < 2:
+        return
+    emails = [q for q in mine if q["channel"] == "email"]
+    with st.container(border=True):
+        st.markdown(f"**All {len(mine)} you can approve** · oldest first · a message with failing checks is skipped")
+        bar = st.container(horizontal=True, vertical_alignment="center")
+        drafts_clicked = bar.button(f"Approve all {len(mine)} → Gmail Drafts", key="approve_all_drafts",
+                                    icon=":material/done_all:")
+        send_clicked, sure = False, False
+        if user.can(Perm.MESSAGES_SEND_DIRECT) and emails:
+            where = (f"to the test address {settings.test_email_address}" if settings.outbound_mode == "test"
+                     else "to the real partners")
+            sure = bar.checkbox(f"Send {len(emails)} emails now {where}, from each seller's mailbox "
+                                f"(max {settings.daily_email_limit} a day, {settings.send_gap_seconds:g} s apart)",
+                                key="approve_all_send_sure")
+            send_clicked = bar.button(f"Approve all and send {len(emails)}", key=f"{theme.DANGER}approve_all_send",
+                                      icon=":material/send:", disabled=not sure)
+    if not (drafts_clicked or send_clicked):
+        return
+    bar_ui = st.progress(0.0, text="Starting…")
+    result = run_action(lambda: messages.approve_all(
+        conn, settings, user, send=send_clicked, provider_for=lambda uid: mail_provider(settings, uid),
+        progress=lambda done, total, text: bar_ui.progress(done / max(total, 1), text=text)), rerun=False)
+    if result is None:
+        return
+    done = (f"{len(result['sent'])} sent" if send_clicked
+            else f"{len(result['approved'])} approved, {len(result['drafted'])} placed in Gmail Drafts")
+    st.session_state["flash"] = f"Approve all: {done}."
+    if result["skipped"]:
+        st.session_state["flash_warning"] = "Not done:\n\n" + "\n".join(
+            f"- #{s['id']} {s['company']}: {s['reason']}" for s in result["skipped"])
+    st.rerun()
+
+
 def _send_confirm(conn, settings, user, m, key: str) -> bool | None:
-    """Live sending: the confirm box shown before the app sends an email itself.
-    None = sending from the app is not offered here (switch off, not the owner, not an email);
-    otherwise whether the user ticked the box (always False while something blocks the send)."""
-    if (m["channel"] != "email" or not user.can(Perm.MESSAGES_SEND_DIRECT)
-            or outreach_control.live_sending(conn) is None):
+    """The confirm box shown before the app sends an email itself ("Approve and send").
+    None = not offered here (not the owner, not an email); otherwise whether the user
+    ticked the box (always False while something blocks the send)."""
+    if m["channel"] != "email" or not user.can(Perm.MESSAGES_SEND_DIRECT):
         return None
     p = messages.delivery_preview(conn, settings, m["id"])
     if p["problem"]:

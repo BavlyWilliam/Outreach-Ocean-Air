@@ -12,7 +12,12 @@
     submitted email withdraws its approval and puts it back in the Approval
     centre, so nothing goes out unreviewed.
 
-Both are owner only, recorded in the audit log, and safe to run twice.
+  * fix_qatar_mentions: OceanAir offers only desert safaris in Qatar. Drafts written
+    before that rule list Qatar among its destinations; take it out of those lists
+    (exact sentences, so nothing else in the email changes). Anything that still
+    mentions Qatar afterwards is listed for a person to check.
+
+All are owner only, recorded in the audit log, and safe to run twice.
 """
 from __future__ import annotations
 
@@ -26,6 +31,17 @@ from .db import transaction, utcnow
 from .drafting import suggest_assets
 from .leads import get_company
 from .rbac import Perm
+
+# Qatar in a list of destinations -> the same list without it (texts of the drafts of 2026-12-01).
+QATAR_FIXES = (
+    ("Croacia, Catar y Omán", "Croacia y Omán"),
+    ("in Oman, Qatar, Marocco e Croazia", "in Oman, Marocco e Croazia"),
+    ("in aree come il Qatar,", "in Marocco e negli Emirati Arabi Uniti,"),
+    ("Oman, Qatar, Croazia e Marocco", "Oman, Croazia e Marocco"),
+    ("la Croazia, il Qatar e l'Oman", "la Croazia e l'Oman"),
+    ("Croazia, Qatar e Oman", "Croazia e Oman"),
+    ("Oman, Qatar, Egitto", "Oman, Egitto"),
+)
 
 # Statuses that may still reach a prospect.
 UNSENT = ("draft", "changes_requested", "submitted", "approved", "failed")
@@ -109,3 +125,44 @@ def add_default_banners(conn: sqlite3.Connection, settings: Settings, actor: Cur
             audit.log(conn, "message.default_banners_added", actor_user_id=actor.id,
                       environment=settings.app_env, details={"messages": [a["id"] for a in added]})
     return {"added": added, "skipped": skipped}
+
+
+def fix_qatar_mentions(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser) -> dict:
+    """Take Qatar out of the destination lists of unsent messages (QATAR_FIXES).
+    Returns {"fixed": [{"id", "company"}], "check": [{"id", "company", "reason"}]}: "check"
+    lists what still mentions Qatar, or could not be changed, for a person to read."""
+    actor.require(Perm.SETTINGS_MANAGE)
+    rows = conn.execute(
+        "SELECT m.*, c.name AS company FROM messages m JOIN companies c ON c.id=m.company_id"
+        " WHERE m.status IN (%s) ORDER BY m.id" % ",".join("?" * len(UNSENT)), UNSENT).fetchall()
+    fixed, check = [], []
+    for m in rows:
+        text = f"{m['subject'] or ''}\n{m['body']}"
+        if not messages.QATAR_RE.search(text):
+            continue
+        body = m["body"]
+        for old, new in QATAR_FIXES:
+            body = body.replace(old, new)
+        if body == m["body"]:
+            check.append({"id": m["id"], "company": m["company"],
+                          "reason": "mentions Qatar: check it offers only the Doha desert safari"})
+            continue
+        if m["gmail_draft_id"]:
+            check.append({"id": m["id"], "company": m["company"],
+                          "reason": "lists Qatar, but is already in Gmail Drafts: fix it there or cancel it"})
+            continue
+        messages.edit(conn, settings, actor, m["id"], subject=m["subject"], body=body)
+        if m["status"] in BACK_TO_APPROVAL:
+            try:
+                messages.submit(conn, settings, actor, m["id"])
+            except ValueError as e:
+                check.append({"id": m["id"], "company": m["company"], "reason": f"fixed, stays a draft: {e}"})
+        fixed.append({"id": m["id"], "company": m["company"]})
+        if messages.QATAR_RE.search(f"{m['subject'] or ''}\n{body}"):
+            check.append({"id": m["id"], "company": m["company"],
+                          "reason": "still mentions Qatar: check it offers only the Doha desert safari"})
+    if fixed:
+        with transaction(conn):
+            audit.log(conn, "message.qatar_removed", actor_user_id=actor.id, environment=settings.app_env,
+                      details={"messages": [f["id"] for f in fixed]})
+    return {"fixed": fixed, "check": check}

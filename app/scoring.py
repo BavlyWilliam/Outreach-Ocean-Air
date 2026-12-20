@@ -61,7 +61,7 @@ def score_company(conn: sqlite3.Connection, settings: Settings, actor: CurrentUs
     b["named_contact"] = w["named_contact"] if named else 0
     b["generic_email"] = w["generic_email"] if generic and not named else 0
     b["phone"] = w["phone"] if c["phone"] or any(ct["phone_e164"] for ct in contacts) else 0
-    b["language_supported"] = w["language_supported"] if c["preferred_language"] in ("es", "it", "en", "ar") else 0
+    b["language_supported"] = w["language_supported"] if c["preferred_language"] in ("es", "it", "en", "ar", "pt") else 0
     b["market"] = w["market"].get(c["market_code"] or "", 0)
     b["size"] = w["size"].get(c["size_hint"] or "unknown", 0)
     b["social_presence"] = w["social_presence"] if social else 0

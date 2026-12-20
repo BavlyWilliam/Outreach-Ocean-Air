@@ -19,7 +19,10 @@ Three markets: **Spanish-speaking**, **Italy** and the **UAE**, with a consolida
 | 7. Reporting | Pipelines per market and consolidated; funnels by country, language, user, source, channel; revenue | Done |
 | 8. Daily use and safety | *Today* page per person, one switch that stops all outreach, one mailbox per seller, template-leftover and outside-link checks, email-domain check (DNS only), lead export with the reason each fits | Done |
 | 9. Interface polish | Ocean Air theme (brand blue, navy menu, logo), grouped menu with icons and a count on *Today*, one page header everywhere, primary / secondary / danger buttons, cards, readable tables, branded login | Done |
-| 10. Going live | Owner-only **live sending** switch: *Approve* puts the email in Gmail Drafts, *Approve and send* sends it at once from the seller's mailbox (confirm box, daily limit per mailbox, stop switch still wins); go-live clean-up ([TEST] drafts unlinked, missing banners added); no website line under the signature by default; prod can keep the current database (`DATABASE_PATH`) | Done |
+| 10. Going live | *Approve → Gmail Drafts* or *Approve and send* (owner, confirm box) on every email, and *Approve all → Gmail Drafts* / *Approve all and send* for the whole queue (daily limit per mailbox, a pause between sends, stop switch still wins); go-live clean-up ([TEST] drafts unlinked, missing banners added, Qatar out of destination lists); no website line under the signature by default; prod can keep the current database (`DATABASE_PATH`) | Done |
+| 11. Faster prospecting | Companies sorted by compatibility score, with each one's first-contact status; tick several and *Create drafts*; lead search tries several Gemini models in order (`GEMINI_SEARCH_MODELS`) and skips one that has reached its limit; Qatar offered as a desert-safari option only | Done |
+| 12. Quota care | Catalogue reading by Gemini off by default (`CATALOGUE_AI_IMPORT`); catalogues come in as reviewed JSON files (`import-file`). Gemini 2.5 dropped from the search models (Google closed them to new users) and a quota of 0 recognised in Google's full answer. Trial scripts try Google's Live models by name on real lead searches in a throwaway database (`scripts/live_search_check.py`, `scripts/live_leads_trial.py`) | Done |
+| 13. Brazil | Portuguese as a fifth outreach language and Brazil as its own market: every Brazilian email is Portuguese with the full English translation under it (line *— English version —*), the opt-out line in both languages, checks that block an email without its translation; Portuguese reply rules, search terms and quotations; Portuguese takes the Spanish seller as owner | Done |
 
 Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **OpenStreetMap** and CSV imports. Optional with billing, off until enabled in `.env`: Google Search discovery via Gemini, Google Places (see [docs/DISCOVERY.md](docs/DISCOVERY.md) for limits and costs). Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
 
@@ -35,7 +38,7 @@ python -m app.cli new-secret        # first time only: paste the output after TO
 # .env is the only settings file. Also fill in GEMINI_API_KEY and TEST_EMAIL_ADDRESS there.
 python -m app.cli init-db           # creates or upgrades data\oceanair_dev.sqlite3
 python -m app.cli create-owner      # first time only: email + password
-python -m pytest                    # all tests should pass (187)
+python -m pytest                    # all tests should pass (219)
 python -m app.cli register-assets   # the 10 email banners
 streamlit run ui/streamlit_app.py   # opens http://localhost:8501
 ```

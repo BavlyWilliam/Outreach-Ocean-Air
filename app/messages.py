@@ -22,11 +22,12 @@ Rules enforced here (not in the UI, not in AI prompts):
     submitted message creates a new version and invalidates the approval.
   * Gmail draft creation re-checks the approval hash and suppression. In test
     mode the draft is addressed to TEST_EMAIL_ADDRESS. The person sends it in Gmail.
-  * Live sending (owner only, 2026-12-20): while the owner's live-sending switch
-    is on, "Approve and send" sends the email at once from the assigned seller's
-    mailbox (Amira's Ocean Air Gmail), built exactly like the Gmail draft. Same
-    checks as a draft, plus the stop switch, the mailbox's own address and a
-    daily limit per mailbox (DAILY_EMAIL_LIMIT). A failed send keeps the approval.
+  * Sending from the app (owner only, 2026-12-20): "Approve and send" sends the
+    email at once from the assigned seller's mailbox (Amira's Ocean Air Gmail),
+    built exactly like the Gmail draft. Same checks as a draft, plus the stop
+    switch, the mailbox's own address and a daily limit per mailbox
+    (DAILY_EMAIL_LIMIT). A failed send keeps the approval. "Approve all" does the
+    same for the whole queue, with SEND_GAP_SECONDS between two sends.
   * WhatsApp and LinkedIn are sent by a person from their own app; the system
     gives the approved text (and a wa.me link) and records "sent" when told.
     WhatsApp first contact needs the contact's opt-in (WhatsApp Business policy).
@@ -35,7 +36,9 @@ Rules enforced here (not in the UI, not in AI prompts):
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import make_msgid
 from typing import Literal
@@ -59,6 +62,8 @@ AUTO_DISCOVERY_SOURCES = ("openstreetmap", "gemini_search", "google_places")
 # Links a message may carry without a warning: Ocean Air's own sites (plus the prospect's own).
 OWN_LINK_DOMAINS = ("oceanairtravels.com", "alkhayma.com")
 EDITABLE = ("draft", "submitted", "approved", "changes_requested", "rejected", "failed")
+# Qatar is a desert-safari option only (owner decision 2026-12-20): flag every mention for a check.
+QATAR_RE = re.compile(r"\b(qatar|catar|doha|قطر|الدوحة)\b", re.IGNORECASE)
 
 
 class MessageError(ValueError):
@@ -96,15 +101,28 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
         if contact_id else None
     if not body.strip():
         add("empty", "error", "The message is empty.")
-    words = len(body.split())
+    # A two-language email (Brazil: Portuguese, then English): language and length are
+    # judged on the original above the "— English version —" line.
+    second = lang.translation_language(language)
+    original, translation = lang.split_translation(body) if second else (body, None)
+    words = len(original.split())
     if words > MAX_WORDS[channel]:
         add("too_long", "error", f"{words} words; keep {channel} messages under {MAX_WORDS[channel]}.")
     if channel == "email" and not (subject or "").strip():
         add("no_subject", "error", "An email needs a subject.")
-    detected, conf = lang.detect(f"{subject or ''}\n{body}")
+    detected, conf = lang.detect(f"{subject or ''}\n{original}")
     if detected and conf >= 0.5 and detected != language:
         add("language", "error", f"The text looks like '{detected}', but the message language is "
                                  f"'{language}'. Keep the prospect's language.")
+    if second and channel == "email":
+        heading = lang.TRANSLATION_HEADING[second]
+        if not translation:
+            add("translation", "error", f"Emails in this language carry a full translation underneath: add a "
+                                        f"line '{heading}' after the text, then the translation.")
+        else:
+            got, sure = lang.detect(translation)
+            if got and sure >= 0.5 and got != second:
+                add("translation", "warning", f"The part under '{heading}' looks like '{got}', not '{second}'.")
     if lang.FORBIDDEN_CLAIMS_RE.search(f"{subject or ''} {body}"):
         add("claims", "error", "Mentions reviews, awards, availability, confirmations or partnerships. "
                                "These must never be claimed in outreach drafts.")
@@ -123,6 +141,9 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
         else:
             add("outside_link", "warning", "Links to other websites: " + ", ".join(outside[:5]) + ". Check that "
                                            "each one is right and needed.")
+    if QATAR_RE.search(f"{subject or ''} {body}"):
+        add("qatar", "warning", "Mentions Qatar. OceanAir offers only desert safaris in Qatar (near Doha): "
+                                "check the email offers nothing more there (no city tours, no itineraries).")
     if lang.HYPE_RE.search(f"{subject or ''} {body}"):
         add("hype", "warning", "Promotional claim (guarantee, exclusive, the best ...): keep to plain facts.")
     if language == "es" and lang.spanish_question_without_opening_mark(f"{subject or ''}\n{body}"):
@@ -693,19 +714,18 @@ def delivery_preview(conn: sqlite3.Connection, settings: Settings, message_id: i
 
 def send_from_app(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, message_id: int,
                   provider_for) -> dict:
-    """Live sending: send an approved email now, from the mailbox of the seller the
-    company is assigned to (Amira's Ocean Air Gmail), exactly as its Gmail draft
-    would have looked. Owner only, only while live sending is on, never while
-    outreach is stopped, at most DAILY_EMAIL_LIMIT a day per mailbox.
+    """Send an approved email now, from the mailbox of the seller the company is
+    assigned to (Amira's Ocean Air Gmail), exactly as its Gmail draft would have
+    looked. Owner only, never while outreach is stopped, at most DAILY_EMAIL_LIMIT
+    a day per mailbox.
 
-    Raises (MessageError, PermissionDenied, OutreachPaused, LiveSendingOff) when it
+    Raises (MessageError, PermissionDenied, OutreachPaused) when it
     refuses before anything reaches Gmail. If Gmail refuses, the message becomes
     'failed' (the approval stands, it can be retried) and MessageError is raised.
     Returns {"status": "sent", "message", "external_id"}."""
     from .auth import _load_user
     actor.require(Perm.MESSAGES_SEND_DIRECT)
     outreach_control.require_running(conn)
-    outreach_control.require_live_sending(conn)
     m = get(conn, message_id)
     refusal = _sending_refusal(conn, settings, m)
     if refusal:
@@ -778,13 +798,12 @@ def send_from_app(conn: sqlite3.Connection, settings: Settings, actor: CurrentUs
 
 def approve_and_send(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, message_id: int,
                      comment: str = "", *, provider_for) -> dict:
-    """The owner's "Approve and send" (live sending on). Refuses, without approving, when the
-    email could not be sent anyway (switch off, outreach stopped, no seller mailbox, daily limit).
+    """The owner's "Approve and send". Refuses, without approving, when the email could not
+    be sent anyway (outreach stopped, no seller mailbox, daily limit).
     Otherwise approves, then sends from the seller's mailbox. If Gmail then refuses, the approval
     stands: {"status": "failed", ...}; retry from the Outbox or put it in Gmail Drafts."""
     actor.require(Perm.MESSAGES_SEND_DIRECT)
     outreach_control.require_running(conn)
-    outreach_control.require_live_sending(conn)
     m = get(conn, message_id)
     refusal = _sending_refusal(conn, settings, m)
     if refusal:
@@ -794,6 +813,60 @@ def approve_and_send(conn: sqlite3.Connection, settings: Settings, actor: Curren
         return send_from_app(conn, settings, actor, message_id, provider_for)
     except (MessageError, PermissionDenied, ValueError) as e:
         return {"status": "failed", "external_id": None, "message": f"Approved, but not sent: {e}"}
+
+
+def approve_all(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, *, send: bool,
+                provider_for, comment: str = "", sleep=time.sleep, progress=None) -> dict:
+    """Every message in the Approval centre that this user may approve, oldest first.
+
+    send=False ("Approve all → Gmail Drafts"): approve each one; emails then go to their
+    seller's Gmail Drafts, exactly as with "Approve". WhatsApp and LinkedIn are approved.
+    send=True ("Approve all and send", owner only): approve and send each email at once
+    from its seller's mailbox, waiting SEND_GAP_SECONDS between two sends. Anything that
+    cannot be sent (not an email, daily limit reached, ...) is left waiting, unapproved.
+
+    Never stops on one bad message. Returns {"approved", "drafted", "sent": [ids],
+    "skipped": [{"id", "company", "reason"}]}; progress(done, total, text) is called as it goes."""
+    if send:
+        actor.require(Perm.MESSAGES_SEND_DIRECT)
+    queue = [q for q in approval_queue(conn, actor) if q["can_approve"]]
+    out: dict = {"approved": [], "drafted": [], "sent": [], "skipped": []}
+    limit_hit = None
+    for i, q in enumerate(queue, start=1):
+        if progress:
+            progress(i - 1, len(queue), f"#{q['id']} {q['company']}")
+        skip = (lambda reason: out["skipped"].append({"id": q["id"], "company": q["company"], "reason": reason}))
+        if send and q["channel"] != "email":
+            skip("not an email: approve it on its own and send it by hand")
+            continue
+        if limit_hit:
+            skip(limit_hit)
+            continue
+        try:
+            if send:
+                refusal = _sending_refusal(conn, settings, get(conn, q["id"]))
+                if refusal:              # checked before waiting: no pause for an email that cannot go
+                    raise MessageError(refusal)
+                if out["sent"]:
+                    sleep(settings.send_gap_seconds)
+                r = approve_and_send(conn, settings, actor, q["id"], comment, provider_for=provider_for)
+            else:
+                r = approve_and_place_draft(conn, settings, actor, q["id"], comment, provider_for=provider_for)
+        except (MessageError, PermissionDenied, ValueError) as e:
+            if "today's limit" in str(e):
+                limit_hit = str(e)
+            skip(str(e))
+            continue
+        out["approved"].append(q["id"])
+        if r["status"] == "sent":
+            out["sent"].append(q["id"])
+        elif r["status"] == "created":
+            out["drafted"].append(q["id"])
+        elif r["status"] in ("failed", "skipped"):
+            skip(r["message"])
+    if progress:
+        progress(len(queue), len(queue), "done")
+    return out
 
 
 def confirm_gmail_sent(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,

@@ -23,8 +23,10 @@ def test_migrations_are_idempotent(conn):
 
 
 def test_seed_data(conn):
-    assert {r[0] for r in conn.execute("SELECT code FROM languages")} == {"en", "es", "it", "ar"}
-    assert {r[0] for r in conn.execute("SELECT code FROM markets")} == {"ES_LATAM", "IT", "UAE"}
+    assert {r[0] for r in conn.execute("SELECT code FROM languages")} == {"en", "es", "it", "ar", "pt"}
+    assert {r[0] for r in conn.execute("SELECT code FROM markets")} == {"ES_LATAM", "IT", "UAE", "BR"}
+    assert conn.execute("SELECT market_code FROM countries WHERE iso2='BR'").fetchone()[0] == "BR"
+    assert conn.execute("SELECT user_id FROM language_owners WHERE language_code='pt'").fetchone()[0] is None
 
 
 def test_audit_log_is_append_only(conn, owner):

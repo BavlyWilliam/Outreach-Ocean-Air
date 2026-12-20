@@ -81,9 +81,11 @@ SOURCES: dict[str, SourceInfo] = {
         "openstreetmap", "OpenStreetMap", "No key, no billing",
         "Free. Public Overpass servers: keep volume modest. Data © OpenStreetMap contributors (ODbL)."),
     "gemini_search": SourceInfo(
-        "gemini_search", "Google Search via Gemini", "GEMINI_API_KEY on a Google project with billing",
-        "Billed. Each search is one Gemini prompt that may run several Google searches; Gemini 3 models "
-        "include 5,000 grounded prompts a month, then $14 per 1,000 searches. Not on the free tier.", billed=True),
+        "gemini_search", "Google Search via Gemini",
+        "GEMINI_API_KEY. Free tier: only Gemini 2.5 models can search. Billing: Gemini 3 models too",
+        "Free tier: Gemini 2.5 Flash and Flash-Lite search free, up to 500 a day together. With billing: Gemini 3 "
+        "models include 5,000 searched prompts a month, then $14 per 1,000 searches. The app tries "
+        "GEMINI_SEARCH_MODELS in order and skips a model that has reached its limit.", billed=True),
     "google_places": SourceInfo(
         "google_places", "Google Places API", "GOOGLE_PLACES_API_KEY and a Google Cloud billing account",
         "Billed. Each search is one Text Search request with the website field (Enterprise SKU): "
@@ -186,7 +188,7 @@ def readiness(conn: sqlite3.Connection, settings: Settings, source: str,
         return None
     if not enabled(settings, source):
         flag = "DISCOVERY_GEMINI_SEARCH_ENABLED" if source == "gemini_search" else "DISCOVERY_PLACES_ENABLED"
-        return f"Off. {info.label} is billed: set {flag}=true in .env to allow it."
+        return f"Off. Set {flag}=true in .env to allow {info.label}."
     if not has_key(settings, source):
         key = "GEMINI_API_KEY" if source == "gemini_search" else "GOOGLE_PLACES_API_KEY"
         return f"{key} is not set in .env (see docs/SETUP-GOOGLE.md)."
@@ -215,8 +217,13 @@ def source_status(conn: sqlite3.Connection, settings: Settings, now: datetime | 
         ml = monthly_limit(settings, code)
         row = {"source": info.label, "code": code, "needs": info.needs, "cost": info.cost,
                "key": ("not needed" if not info.billed else "set" if has_key(settings, code) else "missing"),
-               "billing": "required" if info.billed else "not needed",
+               "billing": ("optional (free tier: Gemini 2.5)" if code == "gemini_search"
+                           else "required" if info.billed else "not needed"),
                "status": "Ready" if reason is None else reason}
+        if code == "gemini_search":
+            row["models"] = " → ".join(
+                m + (f" (paused until {p['paused_until'][11:16]} UTC)" if (p := pause_of(conn, model_key(m), now))
+                     else "") for m in settings.gemini_search_models)
         if u is not None:
             dl = daily_limit(settings, code)
             row["today"] = f"{u['today_requests']} / {dl}" if dl is not None else str(u["today_requests"])
@@ -300,11 +307,18 @@ def record_refusal(conn: sqlite3.Connection, settings: Settings, source: str, er
     return _iso(until)
 
 
+def model_key(model: str) -> str:
+    """Pause key of one Gemini search model: a model at its limit rests, the others go on."""
+    return f"gemini_search:{model}"
+
+
 def clear_pause(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, source: str) -> bool:
-    """Owner only: e.g. after enabling billing, try the source again before the reset time."""
+    """Owner only: e.g. after enabling billing, try the source again before the reset time.
+    Clearing Gemini search also clears its models' pauses."""
     actor.require(Perm.SETTINGS_MANAGE)
     with transaction(conn):
-        n = conn.execute("DELETE FROM discovery_pauses WHERE source=?", (source,)).rowcount
+        n = conn.execute("DELETE FROM discovery_pauses WHERE source=? OR source LIKE ?",
+                         (source, source + ":%")).rowcount
         audit.log(conn, "discovery.pause_cleared", actor_user_id=actor.id, environment=settings.app_env,
                   entity_type="discovery_source", entity_id=source)
     return n > 0

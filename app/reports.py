@@ -5,7 +5,7 @@ channel. Rates always come with their counts, because small numbers mislead.
   reply rate      = companies with an inbound non-auto reply / companies contacted
   qualified rate  = qualified-or-further companies / researched companies
   conversion rate = companies with a won opportunity or confirmed booking / contacted
-Market views: ES_LATAM (Spanish-speaking), IT (Italy), UAE, plus consolidated.
+Market views: ES_LATAM (Spanish-speaking), IT (Italy), UAE, BR (Brazil, from 2026-12-20), plus consolidated.
 """
 from __future__ import annotations
 
