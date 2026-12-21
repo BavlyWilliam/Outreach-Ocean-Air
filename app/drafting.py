@@ -26,6 +26,7 @@ from .leads import check_email_domains, get_company
 from .matching import COUNTRY_REGION, approved_restaurants, match_company, stored_matches
 from .messages import create as create_message
 from .rbac import Perm, role_permissions
+from . import research as research_mod, scoring
 from .research import latest_research
 
 OCEAN_AIR_FACTS = [
@@ -42,6 +43,9 @@ OCEAN_AIR_FACTS = [
     "Al Khayma is Ocean Air's Emirati heritage dining brand: Al Khayma Heritage Restaurant in Dubai and "
     "Al Khayma desert camps.",
     "OceanAir serves partner agencies in Spanish, Italian, English and Arabic.",
+    "OceanAir is a flexible partner: it adapts its tours to a partner's own programmes and clients, and "
+    "designs private, group and special-interest tours on request in its destinations. Its catalogue is a "
+    "starting point, not a limit.",
 ]
 
 SYSTEM = """You write B2B partnership messages for OceanAir Travels.
@@ -70,7 +74,9 @@ CHANNEL_RULES = {
     "linkedin": "A LinkedIn message: no subject, under 280 characters for a first contact.",
 }
 KIND_RULES = {
-    "first_contact": "This is the first contact. Introduce OceanAir briefly and say why it fits THEIR customers.",
+    "first_contact": "This is the first contact. Introduce OceanAir briefly and say why it fits THEIR customers. "
+                     "Make flexibility the main point: OceanAir adapts to their programmes and clients and "
+                     "designs tours on request; named products are only examples.",
     "follow_up": "This is a polite follow-up to an earlier message that got no reply. Shorter, add one "
                  "new useful angle, never pushy, refer to the earlier message.",
     "reply": "This answers the prospect's reply. Address exactly what they asked.",
@@ -90,28 +96,55 @@ TRANSLATION_RULE = ("TRANSLATION: also return body_en, a faithful and natural En
                     "Do not put the translation inside body.")
 
 
+PRODUCTS_LINE = {
+    "es": "Algunas propuestas que podrían encajar con sus clientes: {names}.",
+    "it": "Alcune proposte che potrebbero interessare i vostri clienti: {names}.",
+    "en": "A few that could suit your clients: {names}.",
+    "ar": "ومن البرامج التي قد تناسب عملاءكم: {names}.",
+    "pt": "Algumas propostas que podem interessar aos seus clientes: {names}.",
+}
+
+
+def fallback_text(language: str, kind: str, *, company: str, sender: str, names: str = "",
+                  subject: str = "") -> tuple[str, str]:
+    """(subject, body) of the template email used when the AI is off. The examples paragraph
+    appears only when approved products fit this partner."""
+    base = kind if kind in ("first_contact", "follow_up") else "first_contact"
+    subj_t, body_t = FALLBACK.get((language, base)) or FALLBACK[("en", base)]
+    line = PRODUCTS_LINE.get(language, PRODUCTS_LINE["en"]).format(names=names) + "\n\n" if names else ""
+    return (subj_t.format(company=company, subject=subject),
+            body_t.format(company=company, sender=sender, products=line))
+
+
 FALLBACK = {
-    ("es", "first_contact"): ("Experiencias en Emiratos, Egipto y Marruecos para {company}",
+    # First emails lead with flexibility (2026-12-21, owner): Ocean Air adapts to the partner's own
+    # programmes and designs tours on request. {products} is a whole paragraph, empty when no
+    # approved product fits (see PRODUCTS_LINE).
+    ("es", "first_contact"): ("Experiencias a medida en Emiratos, Egipto y Marruecos para {company}",
         "Estimado equipo de {company}:\n\nSoy {sender}, de OceanAir Travels, operador con base en Dubái "
         "desde 2010. Diseñamos nuestras propias experiencias y formamos a nuestros guías en Emiratos, "
-        "Egipto y Marruecos, además de Croacia y Omán.\n\nCreemos que algunas de ellas podrían encajar con "
-        "sus clientes, por ejemplo: {products}.\n\n¿Le parece bien que le envíe nuestro catálogo para "
+        "Egipto y Marruecos, además de Croacia y Omán.\n\nTrabajamos con las agencias de forma flexible: "
+        "adaptamos nuestros circuitos a sus programas y a sus clientes, y diseñamos bajo petición viajes "
+        "privados, de grupo o temáticos.\n\n{products}¿Le parece bien que le envíe nuestro catálogo para "
         "agencias o que hablemos 15 minutos esta semana?"),
-    ("it", "first_contact"): ("Esperienze tra Emirati, Egitto e Marocco per {company}",
+    ("it", "first_contact"): ("Esperienze su misura tra Emirati, Egitto e Marocco per {company}",
         "Gentile team di {company},\n\nsono {sender} di OceanAir Travels, operatore con sede a Dubai dal "
         "2010. Progettiamo le nostre esperienze e formiamo direttamente le nostre guide negli Emirati, in "
-        "Egitto e in Marocco, oltre che in Croazia e in Oman.\n\nAlcune proposte potrebbero interessare i "
-        "vostri clienti, ad esempio: {products}.\n\nLe farebbe piacere ricevere il nostro catalogo per "
-        "agenzie, oppure fissare una breve chiamata di 15 minuti?"),
-    ("en", "first_contact"): ("Experiences in the UAE, Egypt and Morocco for {company}",
+        "Egitto e in Marocco, oltre che in Croazia e in Oman.\n\nCon le agenzie lavoriamo in modo "
+        "flessibile: adattiamo i nostri tour ai vostri programmi e ai vostri clienti, e su richiesta creiamo "
+        "viaggi privati, di gruppo o a tema.\n\n{products}Le farebbe piacere ricevere il nostro catalogo "
+        "per agenzie, oppure fissare una breve chiamata di 15 minuti?"),
+    ("en", "first_contact"): ("Tailor-made experiences in the UAE, Egypt and Morocco for {company}",
         "Dear {company} team,\n\nI am {sender} from OceanAir Travels, a Dubai-based operator since 2010. "
         "We design our own experiences and train our own guides across the UAE, Egypt and Morocco, as "
-        "well as Croatia and Oman.\n\nA few of them could suit your clients, for example: {products}.\n\n"
-        "Would it help if I sent our partner catalogue, or could we have a 15-minute call this week?"),
-    ("ar", "first_contact"): ("تجارب في الإمارات ومصر والمغرب لشركة {company}",
+        "well as Croatia and Oman.\n\nWe work flexibly with partner agencies: we adapt our tours to your "
+        "programmes and clients, and design private, group or special-interest tours on request.\n\n"
+        "{products}Would it help if I sent our partner catalogue, or could we have a 15-minute call this week?"),
+    ("ar", "first_contact"): ("تجارب مصممة حسب الطلب في الإمارات ومصر والمغرب لشركة {company}",
         "فريق {company} المحترم،\n\nأنا {sender} من OceanAir Travels، وهي شركة مقرها دبي تعمل منذ عام "
         "2010. نصمم تجاربنا بأنفسنا وندرّب مرشدينا في الإمارات ومصر والمغرب، إضافة إلى كرواتيا وعُمان.\n\n"
-        "نعتقد أن بعض برامجنا قد تناسب عملاءكم، مثل: {products}.\n\nهل تودون أن نرسل لكم كتالوج الشركاء، "
+        "نتعامل مع الوكالات الشريكة بمرونة: نكيّف جولاتنا مع برامجكم واحتياجات عملائكم، ونصمم عند الطلب "
+        "رحلات خاصة أو جماعية أو متخصصة.\n\n{products}هل تودون أن نرسل لكم كتالوج الشركاء، "
         "أو أن نحدد مكالمة قصيرة مدتها 15 دقيقة هذا الأسبوع؟"),
     ("ar", "follow_up"): ("رد: {subject}",
         "فريق {company} المحترم،\n\nأكتب إليكم مجددًا في حال لم تصلكم رسالتي السابقة. إذا كنتم مهتمين "
@@ -124,11 +157,13 @@ FALLBACK = {
         "Gentile team di {company},\n\nLe riscrivo nel caso il mio messaggio precedente sia andato perso. "
         "Se vi interessa ampliare la vostra offerta negli Emirati, in Egitto o in Marocco, Le invio "
         "volentieri il nostro catalogo per agenzie.\n\nPotrebbe esserLe utile?"),
-    ("pt", "first_contact"): ("Experiências nos Emirados, no Egito e no Marrocos para a {company}",
+    ("pt", "first_contact"): ("Experiências sob medida nos Emirados, no Egito e no Marrocos para a {company}",
         "Prezada equipe da {company},\n\nsou {sender}, da OceanAir Travels, operadora com sede em Dubai desde "
         "2010. Criamos nossas próprias experiências e formamos nossos guias nos Emirados, no Egito e no "
-        "Marrocos, além da Croácia e de Omã.\n\nAlgumas delas podem interessar aos seus clientes, por exemplo: "
-        "{products}.\n\nVocê gostaria de receber nosso catálogo para agências ou conversar 15 minutos esta semana?"),
+        "Marrocos, além da Croácia e de Omã.\n\nTrabalhamos com as agências de forma flexível: adaptamos "
+        "nossos roteiros aos programas e aos clientes de vocês e, sob consulta, criamos viagens privativas, "
+        "em grupo ou temáticas.\n\n{products}Você gostaria de receber nosso catálogo para agências ou "
+        "conversar 15 minutos esta semana?"),
     ("pt", "follow_up"): ("Re: {subject}",
         "Prezada equipe da {company},\n\nescrevo novamente caso minha mensagem anterior tenha se perdido. Se "
         "vocês tiverem interesse em ampliar a oferta nos Emirados, no Egito ou no Marrocos, terei prazer em "
@@ -253,13 +288,12 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
     second = lang.translation_language(language) if channel == "email" else None
     if model is None:
         base = kind if kind in ("first_contact", "follow_up") else "first_contact"
-        subj_t, body_t = FALLBACK.get((language, kind)) or FALLBACK[("en", base)]
-        names = ", ".join(p["title"] for p in allowed[:2]) or "—"
-        subject = subj_t.format(company=company["name"], subject=previous["subject"] if previous else "")
-        body = body_t.format(company=company["name"], sender=sender, products=names)
+        names = ", ".join(p["title"] for p in allowed[:2])
+        subject, body = fallback_text(language, kind, company=company["name"], sender=sender, names=names,
+                                      subject=previous["subject"] if previous else "")
         if second and (language, kind) in FALLBACK:
-            body = lang.with_translation(body, FALLBACK[(second, base)][1].format(
-                company=company["name"], sender=sender, products=names), language)
+            body = lang.with_translation(body, fallback_text(second, base, company=company["name"],
+                                                             sender=sender, names=names)[1], language)
         product_ids = [p["id"] for p in allowed[:2]]
         ai = False
     else:
@@ -285,7 +319,8 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
             "OCEAN AIR FACTS:\n- " + "\n- ".join(OCEAN_AIR_FACTS),
             "APPROVED PRODUCTS (id | title | destination | summary):\n" + "\n".join(
                 f"{p['id']} | {p['title']} | {p['destination']} | {(p['summary'] or '')[:220]}" for p in allowed)
-            if allowed else "APPROVED PRODUCTS: none yet; speak about destinations only.",
+            if allowed else "APPROVED PRODUCTS: none; do not name specific tours. Speak about the destinations "
+                            "and about tours adapted or designed on request.",
             ("APPROVED RESTAURANTS:\n- " + "\n- ".join(restaurants)) if restaurants else "",
             ("APPROVED TERMINOLOGY (use these words):\n" + "\n".join(
                 f"- {t['term_en']} -> {t['approved_term']}" for t in terms)) if terms else "",
@@ -314,15 +349,39 @@ def best_email_contact(conn: sqlite3.Connection, company_id: int) -> int | None:
     return row["id"] if row else None
 
 
+def research_and_score(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, fetch,
+                       model: llm.JSONModel | None, company_id: int) -> dict:
+    """Read the company's own website (Gemini summarises it), then score it and match products.
+    The Companies page's Research button and "Research and draft" both use this. A website that
+    cannot be read raises (and the company is marked research failed)."""
+    report = research_mod.research_company(conn, settings, actor, fetch, model, company_id)
+    score = scoring.score_company(conn, settings, actor, company_id)
+    match_company(conn, company_id)
+    return {"report": report, **score}
+
+
+def needs_research(conn: sqlite3.Connection, company_id: int) -> bool:
+    """True for a company with a website that has never been researched (research not done or failed)."""
+    row = conn.execute("SELECT website, research_status FROM companies WHERE id=?", (company_id,)).fetchone()
+    return bool(row and row["website"] and row["research_status"] not in ("done", "failed"))
+
+
 def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, model: llm.JSONModel | None,
-               company_ids: list[int], *, progress=None) -> dict:
+               company_ids: list[int], *, progress=None, language: str | None = None, research=None) -> dict:
     """"Create drafts" on the Companies list: one first-contact email per company, in the
-    company's language, to its best email contact. Skips a company that already has a first
-    contact under way or sent, or no email contact. Never stops on one bad company.
+    company's language (or `language` for all), to its best email contact. Skips a company that
+    already has a first contact under way or sent, or no email contact. Never stops on one bad
+    company.
+
+    research: optional callable(company_id) -> score dict (see research_and_score). When given, a
+    company that has never been researched is researched first, so it can be drafted in the same
+    click: the website often gives its email address and language too. A website that cannot be
+    read does not stop the draft (the draft then carries a warning); a company the research finds
+    is not a fit is skipped with the reason.
     Returns {"created": [{"company_id", "message_id", "company"}], "skipped": [{"company_id",
-    "company", "reason"}]}."""
+    "company", "reason"}], "researched": [company_id, ...]}."""
     actor.require(Perm.DRAFTS_CREATE)
-    out: dict = {"created": [], "skipped": []}
+    out: dict = {"created": [], "skipped": [], "researched": []}
     for i, cid in enumerate(company_ids, start=1):
         name = (conn.execute("SELECT name FROM companies WHERE id=?", (cid,)).fetchone() or {"name": f"#{cid}"})["name"]
         if progress:
@@ -334,12 +393,27 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
         if existing:
             skip(f"already has a first contact (#{existing['id']}, {existing['status']})")
             continue
+        if research is not None and needs_research(conn, cid):
+            if progress:
+                progress(i - 1, len(company_ids), f"{name}: reading the website")
+            try:
+                result = research(cid)
+                out["researched"].append(cid)
+            except Exception:   # unreadable website: marked failed; the draft below carries a warning
+                result = None
+            if result is not None and not result.get("qualified", True):
+                failed = [g.replace("_", " ") for g, ok in (result.get("gates") or {}).items() if not ok]
+                why = ", ".join(failed) if failed else (f"score {result.get('score')} below "
+                                                         f"{result.get('threshold')}")
+                skip(f"research says it is not a fit (failed: {why}); open the company to draft anyway")
+                continue
         contact = best_email_contact(conn, cid)
         if contact is None:
             skip("no contact with an email address (add one on its Contacts tab)")
             continue
         try:
-            mid = draft_outreach(conn, settings, actor, model, company_id=cid, contact_id=contact)
+            mid = draft_outreach(conn, settings, actor, model, company_id=cid, contact_id=contact,
+                                 language=language)
         except Exception as e:   # LLM quota, visibility, validation: report and carry on
             skip(str(e)[:300])
             continue
@@ -349,4 +423,4 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
     return out
 
 
-__all__ = ["draft_outreach", "draft_many", "best_email_contact", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]
+__all__ = ["draft_outreach", "draft_many", "research_and_score", "needs_research", "fallback_text", "best_email_contact", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]

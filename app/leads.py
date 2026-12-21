@@ -404,9 +404,11 @@ COMPANY_SORTS = {
 
 def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str | None = None,
                    status: str | None = None, assigned: int | None = None,
-                   search: str | None = None, sort: str = "score", limit: int = 500) -> list[sqlite3.Row]:
+                   search: str | None = None, sort: str = "score", limit: int = 500,
+                   first_email: str | None = None) -> list[sqlite3.Row]:
     """first_contact: the status of the company's current first-contact message (draft,
-    submitted, approved, sent ...), or None when it has none yet."""
+    submitted, approved, sent ...), or None when it has none yet. first_email="none" keeps
+    only companies without one (the Companies page default), "started" only those with one."""
     extra, args = visible_companies_sql(actor)
     sql = ("SELECT c.id, c.name, c.domain, c.company_type_code AS type, c.country_iso2 AS country,"
            " c.city, c.market_code AS market, c.preferred_language AS language, c.status, c.score,"
@@ -421,6 +423,9 @@ def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str 
     if search:
         sql += " AND (c.name LIKE ? OR c.domain LIKE ?)"
         args += [f"%{search}%", f"%{search}%"]
+    if first_email in ("none", "started"):
+        sql += (" AND " + ("NOT " if first_email == "none" else "") + "EXISTS (SELECT 1 FROM messages m WHERE"
+                " m.company_id=c.id AND m.kind='first_contact' AND m.status NOT IN ('cancelled','rejected'))")
     return conn.execute(sql + f" ORDER BY {COMPANY_SORTS.get(sort, COMPANY_SORTS['score'])} LIMIT ?",
                         (*args, limit)).fetchall()
 

@@ -114,7 +114,7 @@ def test_template_draft_is_portuguese_then_english(conn, s, team):
     original, translation = lang.split_translation(m["body"])
     assert m["language_code"] == "pt" and lang.detect(original)[0] == "pt"
     assert translation.startswith("Dear Viagens Sol team") and lang.detect(translation)[0] == "en"
-    assert m["subject"].startswith("Experiências nos Emirados")
+    assert m["subject"].startswith("Experiências sob medida nos Emirados")
     assert not {k for k, v in codes(conn, mid).items() if v == "error"}
 
 

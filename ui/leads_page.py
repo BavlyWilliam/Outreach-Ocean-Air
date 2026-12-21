@@ -172,7 +172,7 @@ def companies_page(conn, settings, user) -> None:
     theme.page_header("Companies", "Every prospect and partner. Filter the list, then open a company to research it, "
                       "add contacts, draft outreach and record what happened.")
     flash()
-    c1, c2, c3, c4, c5 = st.columns(5)
+    c1, c2, c3, c6, c4, c5 = st.columns(6)
     market = c1.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "All"))
     status = c2.selectbox("Status", [None, "new", "researching", "qualified", "contacted", "replied",
                                      "negotiating", "partner", "not_fit", "do_not_contact"],
@@ -182,11 +182,15 @@ def companies_page(conn, settings, user) -> None:
     sorts = {"score": "Compatibility score (best first)", "newest": "Newest first", "name": "Name (A to Z)"}
     sort = c4.selectbox("Sort by", list(sorts), format_func=sorts.get)
     search = c5.text_input("Search", placeholder="Name or website")
+    first_emails = {"none": "Not drafted yet", "started": "Drafted, approved or sent", None: "Any"}
+    first_email = c6.selectbox("First email", list(first_emails), format_func=first_emails.get,
+                               help="Companies whose first email is already drafted, waiting in Gmail Drafts "
+                                    "or sent are hidden by default.")
     rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search,
-                                sort=sort)
+                                sort=sort, first_email=first_email)
     # The table key changes with the filters, so ticks never carry over to a different list.
     picked = _company_table(rows, selectable=user.can(Perm.DRAFTS_CREATE),
-                            key=f"companies_{market}_{status}_{assigned}_{sort}_{search}")
+                            key=f"companies_{market}_{status}_{assigned}_{sort}_{search}_{first_email}")
     if picked:
         _draft_selected(conn, settings, user, picked)
     actions = st.container(horizontal=True)
@@ -233,23 +237,39 @@ def _company_table(rows, selectable: bool, key: str) -> list[dict]:
 
 def _draft_selected(conn, settings, user, picked: list[dict]) -> None:
     ready = [p for p in picked if p["first_contact"] == "none yet"]
+    unresearched = [p for p in ready if drafting.needs_research(conn, p["id"])]
     with st.container(border=True):
         st.markdown(f"**{len(picked)} ticked** · {len(ready)} without a first email yet"
                     + (" · the others are skipped" if len(ready) < len(picked) else ""))
         st.caption(", ".join(p["name"] for p in ready[:30]) + (" …" if len(ready) > 30 else ""))
-        use_ai = st.checkbox("Write with AI (uses Gemini)", value=bool(settings.gemini_api_key), key="bulk_ai")
-        if not st.button(f"Create drafts for {len(ready)} companies", type="primary", icon=":material/edit_note:",
-                         disabled=not ready, key="bulk_draft"):
+        c1, c2 = st.columns(2)
+        use_ai = c1.checkbox("Write with AI (uses Gemini)", value=bool(settings.gemini_api_key), key="bulk_ai")
+        do_research = bool(unresearched) and user.can(Perm.LEADS_EDIT) and c1.checkbox(
+            f"Research the {len(unresearched)} not researched yet first (reads their website)", value=True,
+            key="bulk_research", help="Found by automatic search, so their website is read first: this checks "
+                                      "they are a real travel business and usually finds their email address "
+                                      "and language. Without it their drafts cannot be submitted.")
+        langs = {None: "Each company's own language", **LANG_NAMES}
+        language = c2.selectbox("Email language", list(langs), format_func=langs.get, key="bulk_lang",
+                                help="Dubai and other UAE companies usually work in English.")
+        label = (f"Research and draft {len(ready)} companies" if do_research else
+                 f"Create drafts for {len(ready)} companies")
+        if not st.button(label, type="primary", icon=":material/edit_note:", disabled=not ready, key="bulk_draft"):
             return
     bar = st.progress(0.0, text="Starting…")
+    fetch, light = PoliteFetcher(), model(settings, "light")
     result = run_action(lambda: drafting.draft_many(
-        conn, settings, user, model(settings) if use_ai else None, [p["id"] for p in ready],
+        conn, settings, user, model(settings) if use_ai else None, [p["id"] for p in ready], language=language,
+        research=(lambda cid: drafting.research_and_score(conn, settings, user, fetch, light, cid))
+        if do_research else None,
         progress=lambda done, total, text: bar.progress(done / max(total, 1), text=f"Drafting: {text}")),
         rerun=False)
     if result is None:
         return
-    st.session_state["flash"] = (f"{len(result['created'])} drafts created. Review them in Outreach → My drafts, "
-                                 "then submit them for approval.")
+    st.session_state["flash"] = (
+        (f"{len(result['researched'])} researched, " if result["researched"] else "")
+        + f"{len(result['created'])} drafts created. Review them in Outreach → My drafts, then submit them "
+          "for approval.")
     if result["skipped"]:
         st.session_state["flash_warning"] = "Not drafted:\n\n" + "\n".join(
             f"- {s['company']}: {s['reason']}" for s in result["skipped"])
@@ -261,13 +281,54 @@ def _research(conn, settings, user, ids: list[int]) -> None:
     with st.spinner("Reading their websites…"):
         for cid in ids:
             try:
-                research.research_company(conn, settings, user, fetch, m, cid)
-                scoring.score_company(conn, settings, user, cid)
-                matching.match_company(conn, cid)
+                drafting.research_and_score(conn, settings, user, fetch, m, cid)
             except Exception as e:
                 st.warning(f"Company {cid}: {e}")
     st.session_state["flash"] = "Research done."
     st.rerun()
+
+
+def _first_email_action(conn, settings, user, c: dict) -> None:
+    """The company's first email at a glance, with one button to draft it. A company found by
+    automatic search is researched first (its website is read), in the same click."""
+    first = conn.execute(
+        "SELECT m.id, m.status, m.gmail_draft_id, u.full_name AS mailbox FROM messages m"
+        " LEFT JOIN users u ON u.id = m.gmail_owner_user_id WHERE m.company_id=? AND m.kind='first_contact'"
+        " AND m.status NOT IN ('cancelled','rejected') ORDER BY m.id DESC LIMIT 1", (c["id"],)).fetchone()
+    if first:
+        where = (f" · in {first['mailbox']}'s Gmail Drafts" if first["gmail_draft_id"] and first["mailbox"] else "")
+        st.info(f"First email #{first['id']}: {first['status']}{where}. Open it under Outreach.",
+                icon=":material/mark_email_read:")
+        return
+    if not user.can(Perm.DRAFTS_CREATE) or c["status"] == "do_not_contact":
+        return
+    research_first = drafting.needs_research(conn, c["id"]) and user.can(Perm.LEADS_EDIT)
+    has_email = drafting.best_email_contact(conn, c["id"]) is not None
+    row = st.container(horizontal=True)
+    label = "Research and draft the first email" if research_first else "Draft the first email"
+    if row.button(label, type="primary", icon=":material/edit_note:", key=f"draft_first_{c['id']}",
+                  disabled=not (has_email or research_first)):
+        fetch, light = PoliteFetcher(), model(settings, "light")
+        with st.spinner("Reading their website and writing the email…" if research_first else "Writing the email…"):
+            result = run_action(lambda: drafting.draft_many(
+                conn, settings, user, model(settings), [c["id"]],
+                research=(lambda cid: drafting.research_and_score(conn, settings, user, fetch, light, cid))
+                if research_first else None), rerun=False)
+        if result is not None:
+            if result["created"]:
+                st.session_state["flash"] = ("Draft created in " + LANG_NAMES.get(
+                    messages_language(conn, result["created"][0]["message_id"]), "?")
+                    + ". Review it under Outreach → My drafts, then submit it for approval.")
+            else:
+                st.session_state["flash_warning"] = "Not drafted: " + result["skipped"][0]["reason"]
+            st.rerun()
+    row.caption("Uses the company's language; for another language, use the Draft outreach tab. "
+                + ("" if has_email or research_first else "Add a contact with an email address first."))
+
+
+def messages_language(conn, message_id: int) -> str | None:
+    row = conn.execute("SELECT language_code FROM messages WHERE id=?", (message_id,)).fetchone()
+    return row["language_code"] if row else None
 
 
 def company_detail(conn, settings, user, cid: int) -> None:
@@ -285,6 +346,7 @@ def company_detail(conn, settings, user, cid: int) -> None:
             f'{theme.chip(LANG_NAMES.get(c["preferred_language"], "?") + " (" + str(c["language_source"]) + ")", "brand", "translate")}'
             f'{theme.chip("score " + (str(c["score"]) if c["score"] is not None else "–"), "", "star")}'
             f'</div><div class="oa-where" style="margin-top:.35rem">{site}</div>')
+    _first_email_action(conn, settings, user, c)
     t_over, t_contacts, t_out, t_time = st.tabs(["Overview", "Contacts and social", "Draft outreach", "Timeline"])
     with t_over:
         if c["description"]:
