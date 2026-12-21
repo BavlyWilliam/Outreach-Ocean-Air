@@ -17,6 +17,12 @@
     (exact sentences, so nothing else in the email changes). Anything that still
     mentions Qatar afterwards is listed for a person to check.
 
+  * replace_gmail_drafts (2026-12-20, new banners): approved emails already waiting in
+    a seller's Gmail Drafts carry the banners of the day they were placed there. Swap each
+    for a new draft built from today's approved banners (Doha out of the headers, the
+    partner's name on each banner). A draft already sent from Gmail is left alone. The
+    email's text and its approval do not change.
+
 All are owner only, recorded in the audit log, and safe to run twice.
 """
 from __future__ import annotations
@@ -166,3 +172,63 @@ def fix_qatar_mentions(conn: sqlite3.Connection, settings: Settings, actor: Curr
             audit.log(conn, "message.qatar_removed", actor_user_id=actor.id, environment=settings.app_env,
                       details={"messages": [f["id"] for f in fixed]})
     return {"fixed": fixed, "check": check}
+
+
+def replace_gmail_drafts(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, provider_for) -> dict:
+    """Swap the real (not [TEST]) Gmail drafts of approved, unsent emails for new drafts with
+    today's banners. `provider_for(user_id)` returns a seller's MailProvider.
+
+    Per email, in this order, so nothing is lost or sent twice:
+      1. the banners must be approved (else skipped: approve them on Creative assets);
+      2. a draft already sent from Gmail is left alone (Check inbox records it);
+      3. the old draft is deleted in the seller's Gmail, then the new one is placed there.
+    Returns {"replaced": [{"id", "company", "mailbox"}], "skipped": [{"id", "company", "reason"}]}."""
+    actor.require(Perm.SETTINGS_MANAGE)
+    if settings.outbound_mode == "test":
+        raise ValueError("Test mode is on (OUTBOUND_MODE=test): new drafts would be [TEST] drafts. "
+                         "Set OUTBOUND_MODE=live, restart, then run this.")
+    rows = conn.execute(
+        "SELECT m.id, m.kind, m.gmail_draft_id, m.gmail_owner_user_id, m.rfc822_message_id, c.name AS company,"
+        " u.email AS mailbox FROM messages m JOIN companies c ON c.id=m.company_id"
+        " LEFT JOIN users u ON u.id=m.gmail_owner_user_id"
+        " WHERE m.channel='email' AND m.status='approved' AND m.gmail_draft_id IS NOT NULL ORDER BY m.id").fetchall()
+    out: dict = {"replaced": [], "skipped": []}
+    for r in rows:
+        skip = (lambda reason: out["skipped"].append({"id": r["id"], "company": r["company"], "reason": reason}))
+        if _draft_mode(conn, r["id"], r["gmail_draft_id"]) == "test":
+            skip("a [TEST] draft: run the go-live clean-up instead")
+            continue
+        waiting = [a["title"] for a in conn.execute(
+            "SELECT a.title FROM creative_assets a JOIN message_assets ma ON ma.asset_id=a.id"
+            " WHERE ma.message_id=? AND a.status!='approved'", (r["id"],))]
+        if waiting:
+            skip("banner waiting for approval: " + ", ".join(waiting) + " (Creative assets page)")
+            continue
+        try:
+            provider = provider_for(r["gmail_owner_user_id"])
+            sent = r["rfc822_message_id"] and provider.find_sent_by_message_id(r["rfc822_message_id"])
+            if sent:
+                skip("already sent from Gmail: press Check inbox to record it")
+                continue
+            if not provider.delete_draft(r["gmail_draft_id"]) and r["rfc822_message_id"] \
+                    and provider.find_sent_by_message_id(r["rfc822_message_id"]):
+                skip("sent from Gmail a moment ago: press Check inbox to record it")
+                continue
+        except Exception as e:  # noqa: BLE001 - MailError, not connected, expired, network
+            skip(f"{r['mailbox'] or 'the seller'}'s Gmail: {str(e)[:200]} (the old draft is untouched)")
+            continue
+        with transaction(conn):
+            conn.execute("UPDATE messages SET gmail_draft_id=NULL, gmail_owner_user_id=NULL,"
+                         " rfc822_message_id=NULL, send_error=NULL, updated_at=?,"
+                         " thread_id=CASE WHEN kind='first_contact' THEN NULL ELSE thread_id END WHERE id=?",
+                         (utcnow(), r["id"]))
+            audit.log(conn, "message.gmail_draft_deleted_for_new_banners", actor_user_id=actor.id,
+                      environment=settings.app_env, entity_type="message", entity_id=r["id"],
+                      details={"draft_id": r["gmail_draft_id"], "mailbox": r["mailbox"]})
+        placed = messages.auto_gmail_draft(conn, settings, actor, r["id"], provider_for)
+        if placed["status"] == "created":
+            out["replaced"].append({"id": r["id"], "company": r["company"], "mailbox": r["mailbox"] or "?"})
+        else:
+            skip("old draft deleted, new one not placed: " + placed["message"]
+                 + " (open the email in Outbox and press Create Gmail draft)")
+    return out

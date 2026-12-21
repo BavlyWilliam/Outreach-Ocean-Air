@@ -770,7 +770,7 @@ def test_deals_and_reports(conn, s, team):
 def test_assets_need_owner_approval_before_use(conn, s, team):
     owner, amira = team
     r = assets_mod.register_from_manifest(conn, s, owner)
-    assert r["created"] == 10
+    assert r["created"] == 22
     es_header = conn.execute("SELECT id FROM creative_assets WHERE slug='01-es-header-agencias'").fetchone()[0]
     cid, contact = company(conn, s, owner)
     with pytest.raises(messages.MessageError, match="not approved"):

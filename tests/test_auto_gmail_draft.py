@@ -242,8 +242,15 @@ def test_master_header_is_the_default_banner(conn, s, team):
     cid, contact = company(conn, s, owner)
     conn.execute("UPDATE companies SET destinations_of_interest='[\"uae\"]' WHERE id=?", (cid,))
     mid = spanish_draft(conn, s, amira, cid, contact)
-    assert [r[0] for r in conn.execute("SELECT asset_id FROM message_assets WHERE message_id=?", (mid,))] \
-        == [ids["01-es-header-agencias"]]   # header first, even though the desert banner fits the UAE
+    # Header first, then the banner that fits this partner (it sells the UAE): the desert one,
+    # not the language-neutral grid (owner request 2026-12-20: "adjusted to the company").
+    assert [r[0] for r in conn.execute("SELECT asset_id FROM message_assets WHERE message_id=? ORDER BY asset_id",
+                                       (mid,))] == [ids["01-es-header-agencias"], ids["03-es-dubai-desierto"]]
+    # A partner whose regions are unknown gets the header alone.
+    cid3, contact3 = company(conn, s, owner, "Viajes Luna", "https://viajesluna.es", email="info@viajesluna.es")
+    mid3 = spanish_draft(conn, s, amira, cid3, contact3)
+    assert [r[0] for r in conn.execute("SELECT asset_id FROM message_assets WHERE message_id=?", (mid3,))] \
+        == [ids["01-es-header-agencias"]]
     # Without an approved header, the best-fitting banner in the language is used.
     assets_mod.set_status(conn, s, owner, ids["01-es-header-agencias"], "draft")
     mid2 = spanish_draft(conn, s, amira, cid, contact)

@@ -1,6 +1,7 @@
 pydantic>=2.6,<3
 python-dotenv>=1.0
 streamlit>=1.38
+pillow>=10.0                # banners: the partner's name on each banner (app/banners.py)
 pyyaml>=6.0
 google-api-python-client>=2.100
 google-auth>=2.20

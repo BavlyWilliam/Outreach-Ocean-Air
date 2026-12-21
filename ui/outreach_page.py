@@ -5,8 +5,7 @@ import json
 
 import streamlit as st
 
-from app import inbox, language, messages, outreach_control
-from app.config import PROJECT_ROOT
+from app import banners, inbox, language, messages, outreach_control
 from app.mail import gmail_token_path
 from app.rbac import Perm
 from ui import theme
@@ -37,7 +36,7 @@ def render(conn, settings, user) -> None:
         table(messages.list_messages(conn, user, status="sent"), "Nothing sent yet.")
 
 
-def _preview(conn, m) -> None:
+def _preview(conn, m, settings) -> None:
     chips = [theme.chip(m["channel"], "brand", {"email": "mail", "whatsapp": "chat", "linkedin": "work"}.get(
                  m["channel"], "send")),
              theme.chip(m["kind"].replace("_", " "), "", "label"),
@@ -51,7 +50,7 @@ def _preview(conn, m) -> None:
         st.caption(f"To: {contact['full_name'] or ''} {contact['email'] or contact['phone_e164'] or ''}")
     for a in conn.execute("SELECT a.* FROM creative_assets a JOIN message_assets ma ON ma.asset_id=a.id"
                           " WHERE ma.message_id=?", (m["id"],)):
-        st.image(str(PROJECT_ROOT / a["file_path"]), width=600)
+        st.image(str(banners.for_message(conn, m, a, enabled=settings.banner_company_name)), width=600)
     if m["subject"]:
         st.write(f"**Subject:** {m['subject']}")
     st.text(m["body"])
@@ -70,7 +69,7 @@ def approval_centre(conn, settings, user, queue) -> None:
         with st.expander(f"#{q['id']} · {q['company']} · {q['kind'].replace('_', ' ')} · "
                          f"{LANG_NAMES.get(q['language_code'], q['language_code'])} · by {q['author']}",
                          expanded=q["can_approve"]):
-            _preview(conn, q)
+            _preview(conn, q, settings)
             if not q["can_approve"]:
                 st.info(q["why_not"])
                 continue
@@ -185,7 +184,7 @@ def drafts(conn, settings, user) -> None:
             run_action(lambda: messages.submit(conn, settings, user, m["id"]), "Submitted for approval.")
     theme.section("Preview")
     with st.container(border=True):
-        _preview(conn, m)
+        _preview(conn, m, settings)
     if st.button("Cancel this draft", key=f"{theme.DANGER}cx{m['id']}", icon=":material/delete:"):
         run_action(lambda: messages.cancel(conn, settings, user, m["id"]), "Cancelled.")
     with st.expander("Version history"):
@@ -215,7 +214,7 @@ def outbox(conn, settings, user) -> None:
     for m in rows:
         with st.expander(f"#{m['id']} · {m['company']} · {m['channel']} · {m['status']}"
                          f" · seller: {m['seller'] or 'shared pool'}"):
-            _preview(conn, m)
+            _preview(conn, m, settings)
             if m["send_error"]:
                 st.error(m["send_error"])
             if not user.can(Perm.MESSAGES_SEND):

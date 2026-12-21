@@ -10,7 +10,7 @@ from app import assets as assets_mod, leads, live_prep, messages, reports
 from app.config import PROJECT_ROOT
 from app.rbac import Perm
 from ui import theme
-from ui.common import LANG_NAMES, MARKETS, flash, run_action, table, users
+from ui.common import LANG_NAMES, MARKETS, flash, mail_provider, run_action, table, users
 
 
 def dashboard(conn, settings, user) -> None:
@@ -62,12 +62,20 @@ def reports_page(conn, settings, user) -> None:
 
 def assets_page(conn, settings, user) -> None:
     theme.page_header("Creative assets", "Email banners made in PhotoCraft from Ocean Air's own photos. Only "
-                      "approved banners can be attached to messages. Editable sources: assets/design/*.pcraft")
+                      "approved banners can be attached to messages; each email shows them with the partner's "
+                      "name in the top-right corner. Editable sources: assets/design/*.pcraft")
     flash()
     rows = assets_mod.list_assets(conn)
-    if not rows and user.can(Perm.CATALOGUE_EDIT) and st.button("Register the banners from assets/email/manifest.json",
-                                                                 type="primary", icon=":material/add_photo_alternate:"):
-        run_action(lambda: assets_mod.register_from_manifest(conn, settings, user), "Registered as drafts.")
+    label = ("Load new and changed banners from assets/email/manifest.json" if rows
+             else "Register the banners from assets/email/manifest.json")
+    if user.can(Perm.CATALOGUE_EDIT) and st.button(label, type="primary" if not rows else "secondary",
+                                                   icon=":material/add_photo_alternate:"):
+        run_action(lambda: assets_mod.register_from_manifest(conn, settings, user),
+                   "Loaded. New and changed banners are drafts until approved.")
+    waiting = sum(a["status"] == "draft" for a in rows)
+    if waiting:
+        st.info(f"{waiting} banner(s) waiting for approval. An email whose banner is not approved cannot be "
+                "placed in Gmail or sent.")
     tones = {"approved": "ok", "draft": "warn", "archived": ""}
     for a in rows:
         with st.container(border=True):
@@ -195,3 +203,19 @@ def sending_panel(conn, settings, user) -> None:
                            + "\n".join(f"- #{r['id']} {r['company']}: in {r['mailbox']}" for r in unlinked))
             for s in banners["skipped"]:
                 st.caption(f"#{s['id']} {s['company']}: {s['reason']}")
+    theme.section("New banners for emails already in Gmail Drafts", "after approving new banners")
+    waiting = conn.execute("SELECT COUNT(*) FROM messages WHERE channel='email' AND status='approved'"
+                           " AND gmail_draft_id IS NOT NULL").fetchone()[0]
+    st.caption(f"{waiting} approved email(s) are waiting in Gmail Drafts with the banners of the day they were placed "
+               "there. This deletes each of those drafts in the seller's Gmail and puts a new one there with "
+               "today's approved banners (and the partner's name on them). The text and the approval do not change; "
+               "a draft already sent from Gmail is left alone. Approve the banners on Creative assets first.")
+    if st.button("Replace Gmail drafts with the new banners", icon=":material/autorenew:", disabled=not waiting
+                 or settings.outbound_mode == "test",
+                 help="Needs live mode (OUTBOUND_MODE=live)."):
+        r = run_action(lambda: live_prep.replace_gmail_drafts(conn, settings, user,
+                                                               lambda uid: mail_provider(settings, uid)), rerun=False)
+        if r is not None:
+            st.success(f"{len(r['replaced'])} Gmail draft(s) replaced.")
+            for s in r["skipped"]:
+                st.warning(f"#{s['id']} {s['company']}: {s['reason']}")

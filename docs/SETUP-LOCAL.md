@@ -36,7 +36,7 @@ TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com
 Check, then start (stop a running Streamlit with Ctrl+C first: settings are read at start):
 
 ```powershell
-python -m pytest                       # 219 passed
+python -m pytest                       # 238 passed
 streamlit run ui/streamlit_app.py
 ```
 
@@ -94,7 +94,7 @@ Real addresses, the same database, and the owner's live-sending switch. In this 
    `prod` would otherwise open a new, empty database; `DATABASE_PATH` keeps the current one (users, leads, drafts, Gmail connections). Check:
    ```powershell
    python -m app.cli init-db     # must say: Database ready: ...\data\oceanair_dev.sqlite3 (environment: prod)
-   python -m pytest              # 219 passed (the tests never read .env)
+   python -m pytest              # 238 passed (the tests never read .env)
    streamlit run ui/streamlit_app.py
    ```
    If `init-db` says `oceanair_prod`, the `DATABASE_PATH` line is wrong: fix it before going on.

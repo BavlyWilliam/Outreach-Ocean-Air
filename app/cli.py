@@ -40,6 +40,7 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli reset-test-drafts               unlink [TEST] Gmail drafts from approved emails
     python -m app.cli add-default-banners             banner on unsent first contacts that have none
     python -m app.cli fix-qatar-drafts                Qatar out of unsent drafts' destination lists (safaris only)
+    python -m app.cli replace-gmail-drafts            approved emails in Gmail Drafts: new drafts, today's banners
   Operations
     python -m app.cli report [--by market|language|country|assigned_user|lead_source]
     python -m app.cli backup
@@ -118,7 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("new-secret", "init-db", "create-owner", "create-user",
                  "reset-owner-password", "register-assets", "gmail-connect", "sync-inbox", "followups",
-                 "backup", "purge-places", "reset-test-drafts", "add-default-banners", "fix-qatar-drafts"):
+                 "backup", "purge-places", "reset-test-drafts", "add-default-banners", "fix-qatar-drafts",
+                 "replace-gmail-drafts"):
         sub.add_parser(name)
     sub.add_parser("set-password").add_argument("--email", required=True)
     sub.add_parser("deactivate").add_argument("--email", required=True)
@@ -278,6 +280,15 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
         for x in r["check"]:
             print(f"  #{x['id']} {x['company']}: {x['reason']}")
         print(f"{len(r['fixed'])} drafts fixed, {len(r['check'])} to check by hand.")
+    elif a.cmd == "replace-gmail-drafts":
+        from . import live_prep
+        from .mail import GmailProvider
+        r = live_prep.replace_gmail_drafts(c, s, _owner(s, c), lambda uid: GmailProvider(s, uid))
+        for x in r["replaced"]:
+            print(f"  #{x['id']} {x['company']}: new draft in {x['mailbox']}")
+        for x in r["skipped"]:
+            print(f"  #{x['id']} {x['company']}: {x['reason']}")
+        print(f"{len(r['replaced'])} Gmail drafts replaced, {len(r['skipped'])} left as they were.")
     elif a.cmd == "check-email-domains":
         from . import leads
         _user(s, c)

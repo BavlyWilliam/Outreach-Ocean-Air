@@ -16,7 +16,7 @@ import sqlite3
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from . import audit, language as lang_mod, llm
 from .auth import CurrentUser
@@ -33,6 +33,9 @@ PAGE_HINTS = re.compile(r"(about|nosotros|quienes|quiénes|empresa|chi-siamo|chi
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 BAD_EMAIL_END = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js")
 REGIONS = Literal["uae", "egypt", "morocco", "croatia", "oman", "qatar", "saudi"]
+REGION_CODES = ("uae", "egypt", "morocco", "croatia", "oman", "qatar", "saudi")
+REGION_ALIASES = {"united arab emirates": "uae", "emirates": "uae", "dubai": "uae", "abu dhabi": "uae",
+                  "saudi arabia": "saudi", "ksa": "saudi"}
 
 
 class Evidence(BaseModel):
@@ -59,6 +62,39 @@ class CompanyProfile(BaseModel):
     languages: list[str] = Field(default_factory=list, max_length=6, description="ISO 639-1 codes")
     size_hint: Literal["small", "medium", "large", "unknown"] = "unknown"
     evidence: list[Evidence] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tidy(cls, data):
+        """Gemini sometimes lists 69 destinations, 8 languages, "UAE" instead of "uae" or a
+        null target_customers. Those answers used to be thrown away (research failed and the
+        call was wasted, 8 of 77 calls on 2026-12-20). Trim and normalise instead; the
+        fields' meaning does not change and evidence quotes are still checked."""
+        if not isinstance(data, dict):
+            return data
+        d = dict(data)
+        for key, limit in (("summary", 800), ("target_customers", 400)):
+            d[key] = (d.get(key) or "")[:limit] if isinstance(d.get(key) or "", str) else ""
+        if isinstance(d.get("evidence"), list):     # an item without a URL cannot be checked: drop it
+            d["evidence"] = [dict(e, claim=str(e.get("claim") or "")[:200], quote=str(e.get("quote") or "")[:300])
+                             for e in d["evidence"] if isinstance(e, dict) and e.get("url")]
+        for key, limit in (("destinations_sold", 30), ("languages", 6), ("evidence", 8)):
+            if isinstance(d.get(key), list):
+                d[key] = d[key][:limit]
+            elif d.get(key) is None:
+                d[key] = []
+        if isinstance(d.get("languages"), list):
+            d["languages"] = [x for x in d["languages"] if isinstance(x, str)]
+        if isinstance(d.get("ocean_air_regions"), list):
+            regions = []
+            for r in d["ocean_air_regions"]:
+                code = REGION_ALIASES.get(str(r).strip().lower(), str(r).strip().lower())
+                if code in REGION_CODES and code not in regions:
+                    regions.append(code)
+            d["ocean_air_regions"] = regions
+        elif d.get("ocean_air_regions") is None:
+            d["ocean_air_regions"] = []
+        return d
 
 
 TASK = ("This is text from a company's own website. Ocean Air (a Dubai-based operator of tours and "

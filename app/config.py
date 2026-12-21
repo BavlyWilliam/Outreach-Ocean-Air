@@ -107,6 +107,7 @@ class Settings(BaseModel):
     # (their own mailbox, never sent by the app). Off: the seller presses "Create Gmail draft".
     auto_gmail_draft_on_approve: bool = True
     company_website: str = ""        # COMPANY_WEBSITE: a link under the signature; empty = no link
+    banner_company_name: bool = True  # BANNER_COMPANY_NAME: "Para <company>" on the banners (app/banners.py)
     session_ttl_minutes: int = Field(default=480, ge=5, le=24 * 60)
     discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
 
@@ -183,6 +184,7 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
         "send_gap_seconds": float(os.getenv("SEND_GAP_SECONDS", "5")),
         "catalogue_ai_import": _env_bool("CATALOGUE_AI_IMPORT"),
         "company_website": os.getenv("COMPANY_WEBSITE", "").strip(),
+        "banner_company_name": _env_bool("BANNER_COMPANY_NAME", True),
         "followup_days": (int(days[0]), int(days[1])),
         "session_ttl_minutes": int(os.getenv("SESSION_TTL_MINUTES", "480")),
         "auto_gmail_draft_on_approve": _env_bool("AUTO_GMAIL_DRAFT_ON_APPROVE", True),

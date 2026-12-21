@@ -184,21 +184,36 @@ def is_master_header(asset) -> bool:
     return "-header-" in (asset["slug"] or "")
 
 
-def suggest_assets(conn: sqlite3.Connection, company: dict, language: str, limit: int = 1) -> list[int]:
-    """Approved creative assets in this language (or language-neutral) for the partner's regions.
-    The language's approved master header comes first, so every first contact opens with it;
-    without one, the banner that best fits the partner's regions."""
+# Partners who sell experiences to visitors already in the UAE: a Dubai banner suits them.
+UAE_SELLERS = ("hotel_resort", "concierge", "cruise_shore", "events_mice", "corporate_travel")
+
+
+def suggest_assets(conn: sqlite3.Connection, company: dict, language: str, limit: int = 2) -> list[int]:
+    """Approved banners for a first email: the language's master header, then one banner
+    that fits this partner (owner request 2026-12-20, "adjusted to the company"): a region
+    they already sell, or Dubai for hotels, concierges and other UAE partners. A banner in
+    the partner's language beats the language-neutral grid, which only ever leads when
+    nothing in the language is approved. Nothing fits: the header alone. No header in this
+    language: the best-fitting banner leads."""
     regions = set(company["destinations_of_interest"] or [])
+    if company.get("company_type_code") in UAE_SELLERS or company.get("market_code") == "UAE":
+        regions.add("uae")
     rows = conn.execute("SELECT id, slug, language_code, destinations_json FROM creative_assets WHERE"
                         " status='approved' AND (language_code=? OR language_code IS NULL)",
                         (language,)).fetchall()
-
-    def rank(r) -> tuple:
-        overlap = len(regions & set(json.loads(r["destinations_json"])))
-        same_language = r["language_code"] == language
-        return (-(same_language and is_master_header(r)), -same_language, -overlap, r["id"])
-
-    return [r["id"] for r in sorted(rows, key=rank)[:limit]]
+    fit = {r["id"]: len(regions & set(json.loads(r["destinations_json"]))) for r in rows}
+    headers = [r for r in sorted(rows, key=lambda r: r["id"])
+               if r["language_code"] == language and is_master_header(r)]
+    others = sorted((r for r in rows if not is_master_header(r)),
+                    key=lambda r: (-(fit[r["id"]] > 0), -(r["language_code"] == language), -fit[r["id"]], r["id"]))
+    picks = headers[:1]
+    for r in others:
+        if len(picks) >= limit:
+            break
+        if picks and (fit[r["id"]] == 0 or r["language_code"] != language):
+            continue     # a second banner must fit and speak the partner's language
+        picks.append(r)
+    return [r["id"] for r in picks]
 
 
 def sender_name(conn: sqlite3.Connection, actor: CurrentUser, company: dict) -> str:

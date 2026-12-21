@@ -44,14 +44,14 @@ from email.utils import make_msgid
 from typing import Literal
 from urllib.parse import quote as urlquote
 
-from . import audit, language as lang, outreach_control
+from . import audit, banners, language as lang, outreach_control
 from .approvals import message_approval_refusal, message_hash
 from .auth import CurrentUser
 from .config import Settings
 from .db import transaction, utcnow
 from .leads import get_company, log_interaction, require_not_contactable_reason
 from .mail import (FakeMailProvider, MailError, MailItem, MailProvider, OutgoingEmail,
-                   asset_path, render_email)
+                   render_email)
 from .rbac import Perm, PermissionDenied, role_permissions
 
 Channel = Literal["email", "whatsapp", "linkedin"]
@@ -534,7 +534,8 @@ def _compose(conn: sqlite3.Connection, settings: Settings, sender: CurrentUser, 
                                   website=settings.company_website)
     return OutgoingEmail(to=to, subject=subject, text=text, html=html_doc,
                          from_name=f"{sender.full_name} · OceanAir Travels",
-                         inline_images=[(cid, asset_path(a["file_path"])) for (cid, _), a in zip(cids, assets)],
+                         inline_images=[(cid, banners.for_message(conn, m, a, enabled=settings.banner_company_name))
+                                        for (cid, _), a in zip(cids, assets)],
                          thread_id=thread, rfc822_message_id=make_msgid(domain="oceanairtravels.com"),
                          headers={"X-OceanAir-Local-Message-ID": str(m["id"])})
 
@@ -950,7 +951,8 @@ def execute_email(conn: sqlite3.Connection, settings: Settings, actor: CurrentUs
                                   website=settings.company_website)
     email = OutgoingEmail(to=to, subject=subject, text=text, html=html_doc,
                           from_name=f"{actor.full_name} · OceanAir Travels",
-                          inline_images=[(cid, asset_path(a["file_path"])) for (cid, _), a in zip(cids, assets)],
+                          inline_images=[(cid, banners.for_message(conn, m, a, enabled=settings.banner_company_name))
+                                         for (cid, _), a in zip(cids, assets)],
                           thread_id=thread)
     try:
         external_id, thread_id = provider.send(email)

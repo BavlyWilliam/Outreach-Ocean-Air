@@ -63,6 +63,7 @@ class MailProvider(Protocol):
 
     def send(self, email: OutgoingEmail) -> tuple[str, str]: ...      # (message id, thread id)
     def create_draft(self, email: OutgoingEmail) -> tuple[str, str]: ...  # (draft id, thread id)
+    def delete_draft(self, draft_id: str) -> bool: ...  # True: deleted; False: no such draft (gone already)
     def find_sent_by_message_id(self, message_id: str) -> MailItem | None: ...
     def thread_messages(self, thread_id: str) -> list[MailItem]: ...
 
@@ -211,6 +212,17 @@ class GmailProvider:
             raise MailError(f"Gmail refused to create the draft: {e}") from None
         return draft["id"], draft.get("message", {}).get("threadId", email.thread_id or "")
 
+    def delete_draft(self, draft_id: str) -> bool:
+        """Delete an unsent draft (gmail.compose allows it). False when it no longer exists:
+        someone deleted or sent it in Gmail."""
+        try:
+            self._svc.users().drafts().delete(userId="me", id=draft_id).execute()
+        except Exception as e:  # googleapiclient.errors.HttpError and network errors
+            if getattr(getattr(e, "resp", None), "status", None) == 404:
+                return False
+            raise MailError(f"Gmail refused to delete the draft: {e}") from None
+        return True
+
     def find_sent_by_message_id(self, message_id: str) -> MailItem | None:
         """Find the manually sent copy by its stable RFC Message-ID header."""
         bare_id = message_id.strip().strip("<>")
@@ -288,8 +300,9 @@ class FakeMailProvider:
         return mid, tid
 
     def create_draft(self, email: OutgoingEmail) -> tuple[str, str]:
-        did = f"d{len(self.drafts) + 1}"
-        tid = email.thread_id or f"t{len(self.drafts) + 1}"
+        self._draft_seq = getattr(self, "_draft_seq", 0) + 1      # never reused, like Gmail's ids
+        did = f"d{self._draft_seq}"
+        tid = email.thread_id or f"t{self._draft_seq}"
         self.drafts[did] = email
         return did, tid
 
@@ -304,6 +317,9 @@ class FakeMailProvider:
     def send_draft(self, draft_id: str) -> tuple[str, str]:
         email = self.drafts.pop(draft_id)
         return self.send(email)
+
+    def delete_draft(self, draft_id: str) -> bool:
+        return self.drafts.pop(draft_id, None) is not None
 
     def add_reply(self, thread_id: str, *, from_address: str, body: str, subject: str = "Re:",
                   headers: dict[str, str] | None = None, sent_at: str | None = None) -> str:

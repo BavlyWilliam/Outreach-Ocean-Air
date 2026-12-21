@@ -90,7 +90,9 @@ python -m app.cli discovery-status
 
 # OpenStreetMap (free): tour operators in Madrid, Spanish market, at most 10 new companies
 python -m app.cli discover --source osm --type tour_operator --location Madrid --country ES --language es --market ES_LATAM --limit 10
-# Italy: travel agencies in Milano (use the local city name)
+# Italy: travel agencies in Milano. The city is matched on its local OR English name in
+# OpenStreetMap; if one finds nothing, try the other (Milano / Milan, Ciudad de México).
+# Checked live 2026-12-21: São Paulo 26, Buenos Aires 39, Roma 21, Dubai 29 agencies with a website.
 python -m app.cli discover --source osm --type travel_agency --location Milano --country IT --language it --market IT
 # UAE: 4-5 star hotels in Dubai
 python -m app.cli discover --source osm --type hotel_resort --location Dubai --country AE --language en --market UAE

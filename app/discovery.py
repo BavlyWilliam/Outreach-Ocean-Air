@@ -618,7 +618,11 @@ def build_overpass_query(company_type: str, city: str, limit: int) -> str:
     city = city.replace('"', "").strip()
     parts = "".join(f"nwr{f}[{w}](area.a);" for f in OSM_FILTERS[company_type][1]
                     for w in ('"website"', '"contact:website"'))
-    return (f'[out:json][timeout:60];area["name"="{city}"]["boundary"="administrative"]->.a;'
+    # The English name counts too: OpenStreetMap names UAE cities in Arabic ("دبي"), so
+    # "Dubai" alone found nothing (checked live 2026-12-21). Other places keep the local
+    # name ("Ciudad de México", "Milano"); typing the English one may now work as well.
+    area = "".join(f'area["{key}"="{city}"]["boundary"="administrative"];' for key in ("name", "name:en"))
+    return (f"[out:json][timeout:60];({area})->.a;"
             f"({parts});out tags {max(limit * 3, 30)};")
 
 

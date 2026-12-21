@@ -12,7 +12,8 @@ _APP_ENV_VARS = ("APP_ENV", "DATABASE_PATH", "TOKEN_PEPPER", "OUTBOUND_MODE", "T
                  "DAILY_EMAIL_LIMIT", "COMPANY_WEBSITE", "FOLLOWUP_DAYS", "SESSION_TTL_MINUTES",
                  "AUTO_GMAIL_DRAFT_ON_APPROVE", "GMAIL_CLIENT_SECRETS", "GEMINI_API_KEY", "GEMINI_MODEL",
                  "GEMINI_LIGHT_MODEL", "GEMINI_FALLBACK_MODELS", "GEMINI_SEARCH_MODEL", "GEMINI_SEARCH_MODELS",
-                 "GOOGLE_PLACES_API_KEY", "CATALOGUE_AI_IMPORT", "SEND_GAP_SECONDS")
+                 "GOOGLE_PLACES_API_KEY", "CATALOGUE_AI_IMPORT", "SEND_GAP_SECONDS",
+                 "BANNER_COMPANY_NAME")
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +25,13 @@ def _no_local_env(monkeypatch):
     for name in list(os.environ):
         if name in _APP_ENV_VARS or name.startswith("DISCOVERY_"):
             monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _banner_copies_in_tmp(monkeypatch, tmp_path):
+    """Banners labelled with a partner's name (app/banners.py) go to a temporary folder,
+    never to the project's data/banners."""
+    monkeypatch.setattr("app.banners.CACHE_DIR", tmp_path / "banners")
 
 
 @pytest.fixture(autouse=True)
