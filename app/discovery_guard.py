@@ -4,7 +4,7 @@ Every network search goes through this module before it reaches a provider:
 
   * Billed sources (Google Search grounding via Gemini, Google Places) are OFF
     until DISCOVERY_GEMINI_SEARCH_ENABLED / DISCOVERY_PLACES_ENABLED is true, and
-    need their key. OpenStreetMap and CSV need neither.
+    need their key. Overture Maps, OpenStreetMap and CSV need neither.
   * Daily request limits and monthly limits (monthly defaults sit below Google's
     free allowance; raising them above it is the decision to allow paid usage).
   * One search per source at a time (no concurrent Gemini searches), and a
@@ -14,8 +14,8 @@ Every network search goes through this module before it reaches a provider:
     reset). Nothing retries an exhausted quota. The owner can clear a pause.
   * An identical billed search run in the last DISCOVERY_REPEAT_DAYS is refused
     unless forced: its candidates are already in the database.
-  * OpenStreetMap answers are cached (DISCOVERY_OSM_CACHE_DAYS). Google results
-    are not: Gemini grounding results may not be cached, Places content is time-limited.
+  * OpenStreetMap and Overture Maps answers are cached (DISCOVERY_OSM_CACHE_DAYS,
+    DISCOVERY_OVERTURE_CACHE_DAYS). Google results are not: Google's terms forbid it.
 
 The provider clients stay small: they raise SourceRefused with what the provider
 said; this module turns that into a pause and a clear message.
@@ -77,6 +77,10 @@ class SourceInfo:
 
 
 SOURCES: dict[str, SourceInfo] = {
+    "overture": SourceInfo(
+        "overture", "Overture Maps", "No key, no billing",
+        "Free. Open data that may be stored and used commercially. The first search of a city downloads its part "
+        "of the public files (15 to 60 MB, up to a minute); after that it answers at once."),
     "openstreetmap": SourceInfo(
         "openstreetmap", "OpenStreetMap", "No key, no billing",
         "Free. Public Overpass servers: keep volume modest. Data © OpenStreetMap contributors (ODbL)."),
@@ -85,11 +89,13 @@ SOURCES: dict[str, SourceInfo] = {
         "GEMINI_API_KEY. Free tier: only Gemini 2.5 models can search. Billing: Gemini 3 models too",
         "Free tier: Gemini 2.5 Flash and Flash-Lite search free, up to 500 a day together. With billing: Gemini 3 "
         "models include 5,000 searched prompts a month, then $14 per 1,000 searches. The app tries "
-        "GEMINI_SEARCH_MODELS in order and skips a model that has reached its limit.", billed=True),
+        "GEMINI_SEARCH_MODELS in order and skips a model that has reached its limit. Google's terms forbid collecting "
+        "leads this way: read docs/DISCOVERY.md before switching it on.", billed=True),
     "google_places": SourceInfo(
         "google_places", "Google Places API", "GOOGLE_PLACES_API_KEY and a Google Cloud billing account",
         "Billed. Each search is one Text Search request with the website field (Enterprise SKU): "
-        "1,000 a month free, then $35 per 1,000.", billed=True),
+        "1,000 a month free, then $35 per 1,000. Google's terms forbid saving business names and addresses: read "
+        "docs/DISCOVERY.md before switching it on.", billed=True),
     "csv": SourceInfo("csv", "CSV import", "Nothing", "Free. Lists you already have.", network=False),
     "manual": SourceInfo("manual", "Add manually", "Nothing", "Free.", network=False),
 }
@@ -140,7 +146,7 @@ def has_key(settings: Settings, source: str) -> bool:
 
 def daily_limit(settings: Settings, source: str) -> int | None:
     d = settings.discovery
-    return {"openstreetmap": d.osm_daily_limit, "gemini_search": d.gemini_daily_limit,
+    return {"overture": d.overture_daily_limit, "openstreetmap": d.osm_daily_limit, "gemini_search": d.gemini_daily_limit,
             "google_places": d.places_daily_limit}.get(source)
 
 
@@ -324,7 +330,7 @@ def clear_pause(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser
     return n > 0
 
 
-# --------------------------------------------------------------------------- OpenStreetMap cache
+# --------------------------------------------------------------------------- cache (OpenStreetMap, Overture Maps)
 
 def cache_get(conn: sqlite3.Connection, cache_key: str, now: datetime | None = None):
     row = conn.execute("SELECT payload_json, expires_at FROM discovery_cache WHERE cache_key=?",

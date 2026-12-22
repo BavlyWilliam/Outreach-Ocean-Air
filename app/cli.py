@@ -19,6 +19,7 @@ Usage (from the project folder, with the virtual environment active):
         (both read every page with Gemini: off unless CATALOGUE_AI_IMPORT=true; use import-file)
     python -m app.cli register-assets                 the 10 email banners (as drafts)
   Leads
+    python -m app.cli discover --source overture --type travel_agency --location Madrid --country ES --language es   (free)
     python -m app.cli discover --type tour_operator --location Madrid --country ES --language es   (OpenStreetMap, free)
     python -m app.cli discover --source gemini --type tour_operator --location Madrid --language es
     python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT
@@ -31,8 +32,10 @@ Usage (from the project folder, with the virtual environment active):
     python -m app.cli draft --company ID [--contact ID] [--channel email] [--no-ai]
     python -m app.cli gmail-connect                   connect YOUR Gmail (browser consent)
     python -m app.cli gmail-draft --message ID        create a Gmail draft from an approved email
+    python -m app.cli check-gmail                     which Gmail drafts were sent or deleted by hand
     python -m app.cli sync-inbox                      record replies, opt-outs, bounces
-    python -m app.cli followups                       draft due follow-ups
+    python -m app.cli followups                       send the follow-ups that are due (no login: each was
+                                                      approved with its first email). For a scheduled task
   Safety
     python -m app.cli stop-outreach --reason "..."     nothing reaches a prospect until resumed
     python -m app.cli resume-outreach                 System Owner only
@@ -118,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("new-secret", "init-db", "create-owner", "create-user",
-                 "reset-owner-password", "register-assets", "gmail-connect", "sync-inbox", "followups",
+                 "reset-owner-password", "register-assets", "gmail-connect", "check-gmail", "sync-inbox", "followups",
                  "backup", "purge-places", "reset-test-drafts", "add-default-banners", "fix-qatar-drafts",
                  "replace-gmail-drafts"):
         sub.add_parser(name)
@@ -151,8 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     imr.add_argument("--menu-url", default=None)
     imr.add_argument("--destination", default="dubai")
     d = sub.add_parser("discover")
-    d.add_argument("--source", choices=["osm", "gemini", "places"], default="osm",
-                   help="osm = OpenStreetMap (free); gemini and places are billed and must be enabled in .env")
+    d.add_argument("--source", choices=["overture", "osm", "gemini", "places"], default="osm",
+                   help="overture = Overture Maps (free, needs --country); osm = OpenStreetMap (free); gemini and places are billed and must be enabled in .env")
     d.add_argument("--country", default=None, help="ISO country code to avoid same-named cities, e.g. ES")
     d.add_argument("--type", required=True, help="tour_operator, travel_agency, dmc, ...")
     d.add_argument("--location", required=True)
@@ -163,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--force", action="store_true",
                    help="run a billed search again even if the same search ran in the last DISCOVERY_REPEAT_DAYS")
     ds = sub.add_parser("discovery-status")
-    ds.add_argument("--clear", default=None, choices=["openstreetmap", "gemini_search", "google_places"],
+    ds.add_argument("--clear", default=None, choices=["overture", "openstreetmap", "gemini_search", "google_places"],
                     help="owner: clear a source's pause (e.g. after enabling billing)")
     il = sub.add_parser("import-leads")
     il.add_argument("path")
@@ -329,7 +332,12 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
     elif a.cmd == "discover":
         from . import discovery
         user = _user(s, c)
-        if a.source == "osm":
+        if a.source == "overture":
+            from . import overture
+            run = discovery.run_overture_search(c, s, user, overture.overture_client(), company_type=a.type,
+                                                location=a.location, country_iso2=a.country or a.region or "",
+                                                language=a.language, market_code=a.market, limit=a.limit)
+        elif a.source == "osm":
             run = discovery.run_osm_search(c, s, user, discovery.overpass_client(), company_type=a.type,
                                            location=a.location, language=a.language,
                                            country_iso2=a.country or a.region, market_code=a.market,
@@ -407,10 +415,31 @@ def _run(a, s, c) -> int:  # noqa: C901 - one branch per command, on purpose
         from . import inbox
         from .mail import GmailProvider
         user = _user(s, c)
-        print(inbox.sync_replies(c, s, GmailProvider(s, user.id), _model(s, required=False, tier="light")))
+        r = inbox.sync_all_replies(c, s, user, lambda uid: GmailProvider(s, uid),
+                                   _model(s, required=False, tier="light"))
+        problems = r.pop("problems")
+        print(r)
+        for p in problems:
+            print("  " + p)
+    elif a.cmd == "check-gmail":
+        from . import messages
+        from .mail import GmailProvider
+        r = messages.sync_gmail_drafts(c, s, _user(s, c), lambda uid: GmailProvider(s, uid))
+        for key, title in (("sent", "sent, now recorded"), ("deleted", "deleted in Gmail, cancelled here"),
+                           ("waiting", "not sent yet"), ("skipped", "not checked")):
+            print(f"{len(r[key])} {title}")
+            for x in r[key]:
+                print(f"  #{x['id']} {x['company']}" + (f": {x['note']}" if x["note"] else ""))
     elif a.cmd == "followups":
-        from . import inbox
-        print(inbox.run_due_follow_ups(c, s, _user(s, c), _model(s, required=False)))
+        from . import followups
+        from .mail import GmailProvider
+        r = followups.check(c, s, lambda uid: GmailProvider(s, uid), _model(s, required=False, tier="light"))
+        for key, title in (("sent", "follow-ups sent"), ("cancelled", "not needed any more"), ("waiting", "waiting")):
+            print(f"{len(r[key])} {title}")
+            for x in r[key]:
+                print(f"  {x['company']}" + (f": {x['note']}" if x["note"] else ""))
+        for p in r["problems"]:
+            print("Problem: " + p)
     elif a.cmd == "report":
         from . import reports
         user = _user(s, c)

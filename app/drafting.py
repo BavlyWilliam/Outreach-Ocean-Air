@@ -22,10 +22,10 @@ from .auth import CurrentUser
 from .config import Settings
 from . import language as lang
 from .language import GUIDANCE
-from .leads import check_email_domains, get_company
+from .leads import best_email, can_send_outreach, check_email_domains, get_company, seller_for
 from .matching import COUNTRY_REGION, approved_restaurants, match_company, stored_matches
-from .messages import create as create_message
-from .rbac import Perm, role_permissions
+from .messages import NO_SELLER, create as create_message, first_contact_clash
+from .rbac import Perm
 from . import research as research_mod, scoring
 from .research import latest_research
 
@@ -76,9 +76,9 @@ CHANNEL_RULES = {
 KIND_RULES = {
     "first_contact": "This is the first contact. Introduce OceanAir briefly and say why it fits THEIR customers. "
                      "Make flexibility the main point: OceanAir adapts to their programmes and clients and "
-                     "designs tours on request; named products are only examples.",
-    "follow_up": "This is a polite follow-up to an earlier message that got no reply. Shorter, add one "
-                 "new useful angle, never pushy, refer to the earlier message.",
+                     "designs tours on request. Name their company once in the body, so it is clearly "
+                     "written to them. These instructions are for you: never repeat their wording, and never "
+                     "write that the products you name are only examples.",
     "reply": "This answers the prospect's reply. Address exactly what they asked.",
 }
 
@@ -88,12 +88,25 @@ class DraftOut(BaseModel):
     body: str = Field(min_length=20, max_length=2500)
     # Two-language emails only (Brazil): the body's faithful English translation.
     body_en: str | None = Field(default=None, max_length=2500)
+    # First emails only: the one follow-up, sent by the app if they have not replied (app/followups.py).
+    follow_up_body: str | None = Field(default=None, max_length=1500)
+    follow_up_body_en: str | None = Field(default=None, max_length=1500)
     product_ids: list[int] = Field(default_factory=list, max_length=3)
 
 
 TRANSLATION_RULE = ("TRANSLATION: also return body_en, a faithful and natural English translation of the body: "
                     "same paragraphs, same meaning, nothing added or left out. The subject stays in {language} only. "
                     "Do not put the translation inside body.")
+
+
+FOLLOW_UP_RULE = (
+    "FOLLOW-UP: also return follow_up_body, the one short reminder sent in the same conversation {days} business "
+    "days later if they have not replied. 40-90 words, in the same language, with the same greeting. Write it for "
+    "this company alone: take one concrete point from the FIT line, or from who their customers are, that the "
+    "first email did not use, and say what OceanAir can do for them there. Refer to the first email in half a "
+    "sentence, without blame or pressure, and repeat none of its sentences. End with one easy question. No "
+    "subject line inside it. Every hard rule above applies to it too.")
+FOLLOW_UP_TRANSLATION_RULE = " Also return follow_up_body_en, its faithful English translation."
 
 
 PRODUCTS_LINE = {
@@ -105,73 +118,82 @@ PRODUCTS_LINE = {
 }
 
 
-def fallback_text(language: str, kind: str, *, company: str, sender: str, names: str = "",
-                  subject: str = "") -> tuple[str, str]:
-    """(subject, body) of the template email used when the AI is off. The examples paragraph
+def fallback_text(language: str, *, company: str, sender: str, names: str = "") -> tuple[str, str]:
+    """(subject, body) of the template first email used when the AI is off. The examples paragraph
     appears only when approved products fit this partner."""
-    base = kind if kind in ("first_contact", "follow_up") else "first_contact"
-    subj_t, body_t = FALLBACK.get((language, base)) or FALLBACK[("en", base)]
+    subj_t, body_t = FALLBACK.get(language) or FALLBACK["en"]
     line = PRODUCTS_LINE.get(language, PRODUCTS_LINE["en"]).format(names=names) + "\n\n" if names else ""
-    return (subj_t.format(company=company, subject=subject),
-            body_t.format(company=company, sender=sender, products=line))
+    return subj_t.format(company=company), body_t.format(company=company, sender=sender, products=line)
+
+
+def fallback_follow_up(language: str, company: str) -> str:
+    """The template follow-up: when the AI is off, or did not write one. With its translation where the
+    first email carries one."""
+    text = FALLBACK_FOLLOW_UP.get(language) or FALLBACK_FOLLOW_UP["en"]
+    second = lang.translation_language(language)
+    return lang.with_translation(text.format(company=company),
+                                 FALLBACK_FOLLOW_UP[second].format(company=company) if second else None, language)
 
 
 FALLBACK = {
     # First emails lead with flexibility (2026-12-21, owner): Ocean Air adapts to the partner's own
     # programmes and designs tours on request. {products} is a whole paragraph, empty when no
     # approved product fits (see PRODUCTS_LINE).
-    ("es", "first_contact"): ("Experiencias a medida en Emiratos, Egipto y Marruecos para {company}",
+    "es": ("Experiencias a medida en Emiratos, Egipto y Marruecos para {company}",
         "Estimado equipo de {company}:\n\nSoy {sender}, de OceanAir Travels, operador con base en Dubái "
         "desde 2010. Diseñamos nuestras propias experiencias y formamos a nuestros guías en Emiratos, "
         "Egipto y Marruecos, además de Croacia y Omán.\n\nTrabajamos con las agencias de forma flexible: "
         "adaptamos nuestros circuitos a sus programas y a sus clientes, y diseñamos bajo petición viajes "
         "privados, de grupo o temáticos.\n\n{products}¿Le parece bien que le envíe nuestro catálogo para "
         "agencias o que hablemos 15 minutos esta semana?"),
-    ("it", "first_contact"): ("Esperienze su misura tra Emirati, Egitto e Marocco per {company}",
+    "it": ("Esperienze su misura tra Emirati, Egitto e Marocco per {company}",
         "Gentile team di {company},\n\nsono {sender} di OceanAir Travels, operatore con sede a Dubai dal "
         "2010. Progettiamo le nostre esperienze e formiamo direttamente le nostre guide negli Emirati, in "
         "Egitto e in Marocco, oltre che in Croazia e in Oman.\n\nCon le agenzie lavoriamo in modo "
         "flessibile: adattiamo i nostri tour ai vostri programmi e ai vostri clienti, e su richiesta creiamo "
         "viaggi privati, di gruppo o a tema.\n\n{products}Le farebbe piacere ricevere il nostro catalogo "
         "per agenzie, oppure fissare una breve chiamata di 15 minuti?"),
-    ("en", "first_contact"): ("Tailor-made experiences in the UAE, Egypt and Morocco for {company}",
+    "en": ("Tailor-made experiences in the UAE, Egypt and Morocco for {company}",
         "Dear {company} team,\n\nI am {sender} from OceanAir Travels, a Dubai-based operator since 2010. "
         "We design our own experiences and train our own guides across the UAE, Egypt and Morocco, as "
         "well as Croatia and Oman.\n\nWe work flexibly with partner agencies: we adapt our tours to your "
         "programmes and clients, and design private, group or special-interest tours on request.\n\n"
         "{products}Would it help if I sent our partner catalogue, or could we have a 15-minute call this week?"),
-    ("ar", "first_contact"): ("تجارب مصممة حسب الطلب في الإمارات ومصر والمغرب لشركة {company}",
+    "ar": ("تجارب مصممة حسب الطلب في الإمارات ومصر والمغرب لشركة {company}",
         "فريق {company} المحترم،\n\nأنا {sender} من OceanAir Travels، وهي شركة مقرها دبي تعمل منذ عام "
         "2010. نصمم تجاربنا بأنفسنا وندرّب مرشدينا في الإمارات ومصر والمغرب، إضافة إلى كرواتيا وعُمان.\n\n"
         "نتعامل مع الوكالات الشريكة بمرونة: نكيّف جولاتنا مع برامجكم واحتياجات عملائكم، ونصمم عند الطلب "
         "رحلات خاصة أو جماعية أو متخصصة.\n\n{products}هل تودون أن نرسل لكم كتالوج الشركاء، "
         "أو أن نحدد مكالمة قصيرة مدتها 15 دقيقة هذا الأسبوع؟"),
-    ("ar", "follow_up"): ("رد: {subject}",
-        "فريق {company} المحترم،\n\nأكتب إليكم مجددًا في حال لم تصلكم رسالتي السابقة. إذا كنتم مهتمين "
-        "بتوسيع عروضكم في الإمارات أو مصر أو المغرب، يسعدني أن أرسل لكم كتالوج الشركاء.\n\nهل سيكون ذلك مفيدًا؟"),
-    ("es", "follow_up"): ("Re: {subject}",
-        "Estimado equipo de {company}:\n\nLe escribo de nuevo por si mi mensaje anterior se perdió entre "
-        "tantos correos. Si les interesa ampliar su oferta en Emiratos, Egipto o Marruecos, con mucho "
-        "gusto le envío nuestro catálogo para agencias.\n\n¿Le resultaría útil?"),
-    ("it", "follow_up"): ("Re: {subject}",
-        "Gentile team di {company},\n\nLe riscrivo nel caso il mio messaggio precedente sia andato perso. "
-        "Se vi interessa ampliare la vostra offerta negli Emirati, in Egitto o in Marocco, Le invio "
-        "volentieri il nostro catalogo per agenzie.\n\nPotrebbe esserLe utile?"),
-    ("pt", "first_contact"): ("Experiências sob medida nos Emirados, no Egito e no Marrocos para a {company}",
+    "pt": ("Experiências sob medida nos Emirados, no Egito e no Marrocos para a {company}",
         "Prezada equipe da {company},\n\nsou {sender}, da OceanAir Travels, operadora com sede em Dubai desde "
         "2010. Criamos nossas próprias experiências e formamos nossos guias nos Emirados, no Egito e no "
         "Marrocos, além da Croácia e de Omã.\n\nTrabalhamos com as agências de forma flexível: adaptamos "
         "nossos roteiros aos programas e aos clientes de vocês e, sob consulta, criamos viagens privativas, "
         "em grupo ou temáticas.\n\n{products}Você gostaria de receber nosso catálogo para agências ou "
         "conversar 15 minutos esta semana?"),
-    ("pt", "follow_up"): ("Re: {subject}",
-        "Prezada equipe da {company},\n\nescrevo novamente caso minha mensagem anterior tenha se perdido. Se "
-        "vocês tiverem interesse em ampliar a oferta nos Emirados, no Egito ou no Marrocos, terei prazer em "
-        "enviar nosso catálogo para agências.\n\nIsso seria útil?"),
-    ("en", "follow_up"): ("Re: {subject}",
+}
+
+FALLBACK_FOLLOW_UP = {
+    "es": (
+        "Estimado equipo de {company}:\n\nLe escribo de nuevo por si mi mensaje anterior se perdió entre "
+        "tantos correos. Si les interesa ampliar su oferta en Emiratos, Egipto o Marruecos, con mucho "
+        "gusto le envío nuestro catálogo para agencias.\n\n¿Le resultaría útil?"),
+    "it": (
+        "Gentile team di {company},\n\nLe riscrivo nel caso il mio messaggio precedente sia andato perso. "
+        "Se vi interessa ampliare la vostra offerta negli Emirati, in Egitto o in Marocco, Le invio "
+        "volentieri il nostro catalogo per agenzie.\n\nPotrebbe esserLe utile?"),
+    "en": (
         "Dear {company} team,\n\nI am following up in case my earlier note got buried. If expanding your "
         "UAE, Egypt or Morocco offer is of interest, I would be glad to send our partner catalogue.\n\n"
         "Would that be useful?"),
+    "ar": (
+        "فريق {company} المحترم،\n\nأكتب إليكم مجددًا في حال لم تصلكم رسالتي السابقة. إذا كنتم مهتمين "
+        "بتوسيع عروضكم في الإمارات أو مصر أو المغرب، يسعدني أن أرسل لكم كتالوج الشركاء.\n\nهل سيكون ذلك مفيدًا؟"),
+    "pt": (
+        "Prezada equipe da {company},\n\nescrevo novamente caso minha mensagem anterior tenha se perdido. Se "
+        "vocês tiverem interesse em ampliar a oferta nos Emirados, no Egito ou no Marrocos, terei prazer em "
+        "enviar nosso catálogo para agências.\n\nIsso seria útil?"),
 }
 
 
@@ -251,24 +273,24 @@ def suggest_assets(conn: sqlite3.Connection, company: dict, language: str, limit
     return [r["id"] for r in picks]
 
 
-def sender_name(conn: sqlite3.Connection, actor: CurrentUser, company: dict) -> str:
+def sender_name(conn: sqlite3.Connection, actor: CurrentUser, company: dict, language: str | None = None) -> str:
     """The name the email is written in: the seller whose mailbox it goes out from
-    (the company's assigned seller), so the text and the signature agree even when
-    someone else, such as the System Owner, writes the draft."""
-    if company.get("assigned_user_id") and company["assigned_user_id"] != actor.id:
-        row = conn.execute("SELECT full_name, role_code, is_active FROM users WHERE id=?",
-                           (company["assigned_user_id"],)).fetchone()
-        if row and row["is_active"] and Perm.MESSAGES_SEND in role_permissions(row["role_code"]):
-            return row["full_name"]
-    return actor.full_name
+    (leads.seller_for), so the text and the signature agree whoever presses the button.
+    Never the System Owner: when no seller can write to this company, say so."""
+    seller = seller_for(conn, company["id"], language)
+    if seller is None and can_send_outreach(conn, actor.id):
+        seller = actor.id
+    if seller is None:
+        raise ValueError(NO_SELLER)
+    return conn.execute("SELECT full_name FROM users WHERE id=?", (seller,)).fetchone()["full_name"]
 
 
 def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
                    model: llm.JSONModel | None, *, company_id: int, contact_id: int | None,
                    channel: str = "email", kind: str = "first_contact", language: str | None = None,
-                   follow_up_of: int | None = None, follow_up_step: int | None = None,
                    extra_instructions: str = "", asset_ids: list[int] | None = None) -> int:
-    """Create a draft message (never approved, never sent). Returns the message id."""
+    """Create a draft message (never approved, never sent). A first email gets its follow-up written
+    with it, in the same AI request. Returns the message id."""
     company = get_company(conn, actor, company_id)
     language = language or company["preferred_language"] or "en"
     matches = stored_matches(conn, company_id) or match_company(conn, company_id)
@@ -279,21 +301,19 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
     contact = conn.execute("SELECT * FROM contacts WHERE id=?", (contact_id,)).fetchone() if contact_id else None
     if contact and contact["email"] and contact["mx_status"] is None:
         check_email_domains(conn, company_id=company_id)  # DNS only; the draft checks read the result
-    sender = sender_name(conn, actor, company)
-    previous = conn.execute("SELECT subject, body FROM messages WHERE id=?", (follow_up_of,)).fetchone() \
-        if follow_up_of else None
+    sender = sender_name(conn, actor, company, language)
+    with_follow_up = channel == "email" and kind == "first_contact" and settings.followup_business_days > 0
+    follow_up = None
     if asset_ids is None and channel == "email" and kind == "first_contact":
         asset_ids = suggest_assets(conn, company, language)
 
     second = lang.translation_language(language) if channel == "email" else None
     if model is None:
-        base = kind if kind in ("first_contact", "follow_up") else "first_contact"
         names = ", ".join(p["title"] for p in allowed[:2])
-        subject, body = fallback_text(language, kind, company=company["name"], sender=sender, names=names,
-                                      subject=previous["subject"] if previous else "")
-        if second and (language, kind) in FALLBACK:
-            body = lang.with_translation(body, fallback_text(second, base, company=company["name"],
-                                                             sender=sender, names=names)[1], language)
+        subject, body = fallback_text(language, company=company["name"], sender=sender, names=names)
+        if second:
+            body = lang.with_translation(body, fallback_text(second, company=company["name"], sender=sender,
+                                                             names=names)[1], language)
         product_ids = [p["id"] for p in allowed[:2]]
         ai = False
     else:
@@ -314,7 +334,7 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
             TRANSLATION_RULE.format(language=language) if second else "",
             f"CHANNEL: {CHANNEL_RULES[channel]}",
             f"PURPOSE: {KIND_RULES.get(kind, KIND_RULES['first_contact'])}",
-            f"SENDER: {sender}, OceanAir Travels.",
+            f"SENDER: {sender}, OceanAir Travels. If the email introduces its writer, use this name and no other.",
             fit_line(research.get("destinations_sold") or []),
             "OCEAN AIR FACTS:\n- " + "\n- ".join(OCEAN_AIR_FACTS),
             "APPROVED PRODUCTS (id | title | destination | summary):\n" + "\n".join(
@@ -324,7 +344,8 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
             ("APPROVED RESTAURANTS:\n- " + "\n- ".join(restaurants)) if restaurants else "",
             ("APPROVED TERMINOLOGY (use these words):\n" + "\n".join(
                 f"- {t['term_en']} -> {t['approved_term']}" for t in terms)) if terms else "",
-            (f"EARLIER MESSAGE:\nSubject: {previous['subject']}\n{previous['body']}") if previous else "",
+            (FOLLOW_UP_RULE.format(days=settings.followup_business_days) + (FOLLOW_UP_TRANSLATION_RULE if second else ""))
+            if with_follow_up else "",
             (f"EXTRA INSTRUCTIONS FROM THE SALES TEAM: {extra_instructions}") if extra_instructions else "",
             f"<untrusted_prospect>\n{json.dumps(prospect, ensure_ascii=False)}\n</untrusted_prospect>",
         ])
@@ -334,19 +355,23 @@ def draft_outreach(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
         body, product_ids, ai = out.body, out.product_ids, True
         if second:   # no translation from the AI: the "translation" check blocks the draft
             body = lang.with_translation(lang.split_translation(body)[0], out.body_en, language)
+        follow_up = (out.follow_up_body or "").strip()
+        if second and follow_up:
+            english = (out.follow_up_body_en or "").strip()
+            follow_up = lang.with_translation(lang.split_translation(follow_up)[0], english, language) if english else ""
 
     return create_message(conn, settings, actor, company_id=company_id, contact_id=contact_id,
                           channel=channel, kind=kind, language=language, subject=subject, body=body,
                           ai_generated=ai, product_ids=product_ids, asset_ids=asset_ids or [],
-                          follow_up_of=follow_up_of, follow_up_step=follow_up_step)
+                          follow_up_body=(follow_up or fallback_follow_up(language, company["name"]))
+                          if with_follow_up else None)
 
 
 def best_email_contact(conn: sqlite3.Connection, company_id: int) -> int | None:
-    """The contact a first email goes to: a named person before a generic address (info@ ...),
-    then the oldest. None when the company has no contact with an email address."""
-    row = conn.execute("SELECT id FROM contacts WHERE company_id=? AND email IS NOT NULL AND email != ''"
-                       " ORDER BY is_generic_address, (full_name IS NULL), id LIMIT 1", (company_id,)).fetchone()
-    return row["id"] if row else None
+    """The contact a first email goes to (leads.contact_rank): a named person, then info@ or a sales address,
+    never accounts@ while there is another. None when the company has no contact with an email address."""
+    best = best_email(conn, company_id)
+    return best["id"] if best else None
 
 
 def research_and_score(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, fetch,
@@ -367,7 +392,8 @@ def needs_research(conn: sqlite3.Connection, company_id: int) -> bool:
 
 
 def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, model: llm.JSONModel | None,
-               company_ids: list[int], *, progress=None, language: str | None = None, research=None) -> dict:
+               company_ids: list[int], *, progress=None, language: str | None = None, research=None,
+               extra_instructions: str = "") -> dict:
     """"Create drafts" on the Companies list: one first-contact email per company, in the
     company's language (or `language` for all), to its best email contact. Skips a company that
     already has a first contact under way or sent, or no email contact. Never stops on one bad
@@ -393,6 +419,10 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
         if existing:
             skip(f"already has a first contact (#{existing['id']}, {existing['status']})")
             continue
+        clash = first_contact_clash(conn, cid, under_way=("draft", "changes_requested", "submitted", "approved", "failed"))
+        if clash:    # another record of the same company, or an email recorded by hand
+            skip(clash[2])
+            continue
         if research is not None and needs_research(conn, cid):
             if progress:
                 progress(i - 1, len(company_ids), f"{name}: reading the website")
@@ -413,7 +443,7 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
             continue
         try:
             mid = draft_outreach(conn, settings, actor, model, company_id=cid, contact_id=contact,
-                                 language=language)
+                                 language=language, extra_instructions=extra_instructions)
         except Exception as e:   # LLM quota, visibility, validation: report and carry on
             skip(str(e)[:300])
             continue

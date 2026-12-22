@@ -11,6 +11,12 @@ Rules enforced here:
     seller); empty -> shared pool, given to the active seller with the fewest
     open leads. leads.reassign moves one lead; set_language_owner can move a
     language's not-yet-contacted leads and unsubmitted drafts to the new owner.
+  * Outreach goes out in a seller's name, from that seller's mailbox, never the
+    System Owner's (owner decision 2026-12-22: everything is sent as Amira).
+    seller_for() is the one place that decides who that is.
+  * Two records of one company (branch subdomains such as madrid.agency.com and
+    oficina.agency.com, or the same name in the same country) count as one company
+    for "a company gets one first contact": same_company_ids().
   * A contact's email domain is checked with a DNS lookup of its mail servers
     (MX) only: no SMTP probing, no test emails (check_email_domains).
   * Every interaction (email in/out, WhatsApp, LinkedIn, call, meeting, note)
@@ -21,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -30,7 +37,7 @@ from . import audit
 from .auth import CurrentUser
 from .config import Settings
 from .db import transaction, utcnow
-from .rbac import Perm, PermissionDenied
+from .rbac import Perm, PermissionDenied, role_permissions
 
 SOCIAL_DOMAINS = {
     "linkedin.com": "linkedin", "instagram.com": "instagram", "facebook.com": "facebook",
@@ -41,6 +48,14 @@ GENERIC_LOCALPARTS = {"info", "hello", "hola", "ciao", "contact", "contacto", "c
                       "ventas", "vendite", "booking", "bookings", "reservas", "prenotazioni",
                       "admin", "office", "mail", "enquiries", "inquiries", "groups", "grupos",
                       "gruppi", "mice", "events", "eventos", "eventi", "b2b", "incoming"}
+# Department addresses that sell or answer for the whole company: as good as info@.
+COMMERCIAL_LOCALPARTS = {"holidays", "tours", "travel", "travels", "viajes", "viaggi", "agency", "agencia", "agenzia",
+                         "commerciale", "comercial", "commercial", "partners", "partnerships", "trade", "contracting",
+                         "product", "producto", "prodotto", "reservations", "contato", "vendas"}
+# People there cannot answer a partnership email: used only when nothing else is known.
+BACK_OFFICE = re.compile(r"^(accounts?|accounting|amministrazione|administracion|administration|admin|contabilita|"
+                         r"contabilidad|finance|billing|invoices?|fatture|facturacion|payments?.*|hr|rrhh|careers?|jobs?|"
+                         r"empleo|lavoro|.*support|soporte|webmaster|privacy|legal|dpo|it|postmaster|no-?reply)$")
 OPEN_STATUSES = ("new", "researching", "qualified", "contacted", "replied", "negotiating")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -89,6 +104,57 @@ def domain_variants(domain: str) -> list[str]:
     """Stored domains that mean the same company (older rows may keep a 'es.' or 'm.' prefix)."""
     c = canonical_domain(domain) or domain
     return list(dict.fromkeys([c, *(f"{p}.{c}" for p in SITE_VARIANT_LABELS)]))
+
+
+# Website builders and free hosts: each subdomain is a different company.
+SHARED_HOSTS = ("wixsite.com", "wordpress.com", "blogspot.com", "business.site", "negocio.site", "weebly.com",
+                "jimdofree.com", "jimdosite.com", "squarespace.com", "godaddysites.com", "webnode.com", "webnode.es",
+                "webnode.it", "altervista.org", "web.app", "github.io", "myshopify.com", "eatbu.com", "site123.me",
+                "ueniweb.com")
+# Place names used like 'com' under .it: agenzia.roma.it and viaggi.roma.it are two companies.
+_IT_PLACES = {"roma", "milano", "torino", "napoli", "firenze", "bologna", "venezia", "genova", "palermo", "bari"}
+
+
+def site_key(url_or_domain: str | None) -> str | None:
+    """The website a domain belongs to, without branch subdomains: 'madrid-centro.viajesprisma.com' and
+    'oficina.viajesprisma.com' -> 'viajesprisma.com'; 'sol.tur.br' and 'sol.com.mx' stay whole, and so do sites
+    on a shared host ('sol.wixsite.com')."""
+    host = canonical_domain(url_or_domain)
+    if not host:
+        return None
+    if any(host == h or host.endswith("." + h) for h in SHARED_HOSTS):
+        return host
+    labels = host.split(".")
+    if len(labels) <= 2:
+        return host
+    second, top = labels[-2], labels[-1]
+    suffix = (second in _SECOND_LEVEL or (len(top) == 2 and len(second) <= 3)
+              or (top == "it" and second in _IT_PLACES))
+    return ".".join(labels[-3:] if suffix else labels[-2:])
+
+
+def _name_key(name: str | None) -> str:
+    """'Viajés  Prisma' -> 'viajesprisma': accents, case, spaces and punctuation do not matter."""
+    plain = unicodedata.normalize("NFKD", (name or "").casefold())
+    return "".join(ch for ch in plain if ch.isalnum())
+
+
+def same_company_ids(conn: sqlite3.Connection, company_id: int) -> list[int]:
+    """Every record of this company, itself first: same website (branch subdomains included),
+    or the same name in the same country (an unknown country matches any)."""
+    me = conn.execute("SELECT id, name, domain, country_iso2 FROM companies WHERE id=?", (company_id,)).fetchone()
+    if not me:
+        return [company_id]
+    site, name = site_key(me["domain"]), _name_key(me["name"])
+    out = [company_id]
+    for r in conn.execute("SELECT id, name, domain, country_iso2 FROM companies WHERE id != ? ORDER BY id",
+                          (company_id,)):
+        same_site = site is not None and site_key(r["domain"]) == site
+        same_name = (len(name) >= 3 and _name_key(r["name"]) == name
+                     and (not r["country_iso2"] or not me["country_iso2"] or r["country_iso2"] == me["country_iso2"]))
+        if same_site or same_name:
+            out.append(r["id"])
+    return out
 
 
 def social_platform(url: str) -> str | None:
@@ -202,17 +268,49 @@ def _market_for(conn: sqlite3.Connection, country: str | None, language: str | N
     return None
 
 
+def can_send_outreach(conn: sqlite3.Connection, user_id: int | None) -> bool:
+    """May outreach go out in this user's name, from their mailbox? Active sellers only: the
+    System Owner approves and oversees, but nothing is ever sent as them."""
+    row = conn.execute("SELECT role_code, is_active FROM users WHERE id=?", (user_id,)).fetchone() if user_id else None
+    return bool(row and row["is_active"] and row["role_code"] != "owner"
+                and Perm.MESSAGES_SEND in role_permissions(row["role_code"]))
+
+
+def _language_owner(conn: sqlite3.Connection, language: str | None) -> int | None:
+    row = conn.execute("SELECT user_id FROM language_owners WHERE language_code=?", (language,)).fetchone() \
+        if language else None
+    return row["user_id"] if row else None
+
+
+def seller_for(conn: sqlite3.Connection, company_id: int, language: str | None = None) -> int | None:
+    """Who writes to this company: the name in the email, its signature and the mailbox it
+    leaves from. The assigned seller; when that is nobody, the System Owner or someone who
+    cannot send (deactivated, wrong role), the seller who owns the email's language, then the
+    company's language. None: no seller can write to them yet."""
+    c = conn.execute("SELECT assigned_user_id, preferred_language FROM companies WHERE id=?", (company_id,)).fetchone()
+    if not c:
+        return None
+    for uid in (c["assigned_user_id"], _language_owner(conn, language), _language_owner(conn, c["preferred_language"])):
+        if can_send_outreach(conn, uid):
+            return uid
+    return None
+
+
 def default_assignee(conn: sqlite3.Connection, language: str | None) -> int | None:
     if language:
         row = conn.execute("SELECT lo.user_id FROM language_owners lo JOIN users u ON u.id = lo.user_id"
                            " WHERE lo.language_code=? AND u.is_active=1", (language,)).fetchone()
         if row:
             return row["user_id"]
-    # Shared pool: the active seller with the fewest open leads.
+    # One seller owns every language (Amira): a lead whose language is not known yet is theirs too.
+    owners = {r["user_id"] for r in conn.execute("SELECT user_id FROM language_owners WHERE user_id IS NOT NULL")}
+    if not language and len(owners) == 1 and can_send_outreach(conn, next(iter(owners))):
+        return next(iter(owners))
+    # Shared pool: the active seller with the fewest open leads (never the System Owner).
     row = conn.execute(
         "SELECT u.id, (SELECT COUNT(*) FROM companies c WHERE c.assigned_user_id = u.id AND c.status IN"
         f" ({','.join('?' * len(OPEN_STATUSES))})) AS n FROM users u"
-        " WHERE u.is_active=1 AND u.role_code IN ('owner','sales_manager','sales_agent')"
+        " WHERE u.is_active=1 AND u.role_code IN ('sales_manager','sales_agent')"
         " ORDER BY n, u.id LIMIT 1", OPEN_STATUSES).fetchone()
     return row["id"] if row else None
 
@@ -264,8 +362,9 @@ def create_company(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
 def set_language(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser | None,
                  company_id: int, language: str, *, source: Literal["detected", "manual"]) -> bool:
     """Set the preferred language. Detection never overrides a manual choice.
-    Reassigns by language only while the lead is unassigned or still with the
-    previous language's default owner. Returns True if changed."""
+    Reassigns by language only while the lead is unassigned, still with the previous
+    language's default owner, or was given to someone only because its language was not
+    known yet (nobody reassigned it by hand). Returns True if changed."""
     if actor is not None:
         actor.require(Perm.LEADS_EDIT)
     if not conn.execute("SELECT 1 FROM languages WHERE code=? AND is_active=1", (language,)).fetchone():
@@ -278,7 +377,10 @@ def set_language(conn: sqlite3.Connection, settings: Settings, actor: CurrentUse
             return False
         old_default = default_assignee(conn, c["preferred_language"]) if c["preferred_language"] else None
         assignee = c["assigned_user_id"]
-        if assignee is None or assignee == old_default:
+        given_by_default = not c["preferred_language"] and not conn.execute(
+            "SELECT 1 FROM audit_log WHERE action='company.reassigned' AND entity_type='company' AND entity_id=?",
+            (str(company_id),)).fetchone()
+        if assignee is None or assignee == old_default or given_by_default:
             assignee = default_assignee(conn, language)
         market = c["market_code"] or _market_for(conn, c["country_iso2"], language)
         conn.execute("UPDATE companies SET preferred_language=?, language_source=?, assigned_user_id=?,"
@@ -443,6 +545,27 @@ def get_company(conn: sqlite3.Connection, actor: CurrentUser, company_id: int) -
 
 
 # --------------------------------------------------------------------------- contacts and social
+
+def is_back_office(email: str | None) -> bool:
+    return bool(BACK_OFFICE.match((email or "").split("@")[0].lower()))
+
+
+def contact_rank(contact: sqlite3.Row | dict) -> tuple:
+    """How good a contact is for a first email, best first: a named person, then the company's general or
+    sales address, then other addresses (a branch, one department), then the back office. An address
+    whose domain accepts no mail, or that was read wrongly from the page, comes last."""
+    local = (contact["email"] or "").split("@")[0].lower()
+    broken = "%" in local or contact["mx_status"] in ("no_domain", "no_mail")
+    kind = (3 if is_back_office(contact["email"]) else 1 if local in GENERIC_LOCALPARTS | COMMERCIAL_LOCALPARTS else 2)
+    return broken, 0 if contact["full_name"] else kind, contact["id"]
+
+
+def best_email(conn: sqlite3.Connection, company_id: int) -> sqlite3.Row | None:
+    """The contact a first email goes to (contact_rank), or None without an email address."""
+    rows = conn.execute("SELECT * FROM contacts WHERE company_id=? AND email IS NOT NULL AND email != ''",
+                        (company_id,)).fetchall()
+    return min(rows, key=contact_rank, default=None)
+
 
 class ContactIn(BaseModel):
     full_name: str | None = Field(default=None, max_length=160)
@@ -693,8 +816,7 @@ def export_rows(conn: sqlite3.Connection, actor: CurrentUser) -> list[dict]:
         products = conn.execute("SELECT p.title FROM product_matches m JOIN products p ON p.id=m.product_id"
                                 " WHERE m.company_id=? AND p.status='approved' ORDER BY m.score DESC LIMIT 3",
                                 (c["id"],)).fetchall()
-        contact = conn.execute("SELECT email, mx_status FROM contacts WHERE company_id=? AND email IS NOT NULL"
-                               " ORDER BY is_generic_address, id LIMIT 1", (c["id"],)).fetchone()
+        contact = best_email(conn, c["id"])
         sent = conn.execute("SELECT min(sent_at) FROM messages WHERE company_id=? AND kind='first_contact'"
                             " AND status='sent'", (c["id"],)).fetchone()[0]
         out.append({

@@ -26,6 +26,15 @@ excluded_domains:
   - trivago.com
   - skyscanner.net
   - volagratis.com
+  # Airlines: their own sales offices are listed as travel agencies
+  - emirates.com
+  - etihad.com
+  - flydubai.com
+  - airarabia.com
+  - egyptair.com
+  - royalairmaroc.com
+  - omanair.com
+  - croatiaairlines.com
   # Review sites, guides, directories, news
   - tripadvisor.com
   - lonelyplanet.com
@@ -44,6 +53,7 @@ excluded_domains:
   - cylex.it
   # Link-in-bio and short links (not a company website)
   - linktr.ee
+  - swite.com
   - wa.me
   - bit.ly
   - google.com

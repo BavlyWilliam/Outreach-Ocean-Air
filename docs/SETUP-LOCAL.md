@@ -36,7 +36,7 @@ TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com
 Check, then start (stop a running Streamlit with Ctrl+C first: settings are read at start):
 
 ```powershell
-python -m pytest                       # 253 passed
+python -m pytest                       # 322 passed
 streamlit run ui/streamlit_app.py
 ```
 
@@ -72,7 +72,7 @@ One test run end to end, Italian:
 1. Seller tab: open a qualified company → *Draft outreach* → *Outreach → My drafts* → **Submit**.
 2. Admin tab: *Today* shows it → *Outreach → Approval centre* → **Approve**.
 3. Seller tab: *Outbox* → **Create Gmail draft** → open it in the m.desouki150 Gmail: it is addressed to bavlywilliamwork (test mode), with the real recipient in the subject → **Send**.
-4. Seller tab: **Check whether it was sent**. The company becomes *contacted* and follow-ups are scheduled.
+4. Seller tab: **Check Gmail**. The company becomes *contacted* and its follow-up is planned (*Outreach → Follow-ups and inbox*). In test mode it goes to you too.
 
 To stop everything at once: *Settings → Stop all outreach* (only the admin can resume).
 
@@ -94,7 +94,7 @@ Real addresses, the same database, and the owner's live-sending switch. In this 
    `prod` would otherwise open a new, empty database; `DATABASE_PATH` keeps the current one (users, leads, drafts, Gmail connections). Check:
    ```powershell
    python -m app.cli init-db     # must say: Database ready: ...\data\oceanair_dev.sqlite3 (environment: prod)
-   python -m pytest              # 253 passed (the tests never read .env)
+   python -m pytest              # 322 passed (the tests never read .env)
    streamlit run ui/streamlit_app.py
    ```
    If `init-db` says `oceanair_prod`, the `DATABASE_PATH` line is wrong: fix it before going on.
@@ -102,6 +102,6 @@ Real addresses, the same database, and the owner's live-sending switch. In this 
 4. *Settings → Sending* → **Run the go-live clean-up**. It unlinks the [TEST] Gmail drafts from their approved emails, adds the banner to every unsent first contact that has none, and takes Qatar out of the destination lists of unsent drafts (Qatar is a desert-safari option only); approved ones that change go back to the Approval centre. It lists which [TEST] drafts to delete.
 5. In Gmail, **delete** every draft whose subject starts with `[TEST →` (in m.desouki150's mailbox and in Amira's). Do not send them: they are addressed to you.
 6. First email, with no risk: *Outreach → Approval centre* → **Approve** one email. Open Amira's Gmail Drafts: it must be addressed to the real partner, no [TEST] in the subject, the banner on top, signed Amira Elqadey, no website line. That is exactly what the app sends.
-7. From then on, in *Outreach → Approval centre*, each email has two buttons: **Approve → Gmail Drafts** (Amira sends it from Gmail) and **Approve and send** (tick the confirm box that names the recipient and Amira's mailbox; it goes out at once). With two or more waiting, the top of the page offers **Approve all → Gmail Drafts** and **Approve all and send** (tick its confirm box first; at most `DAILY_EMAIL_LIMIT` a day, `SEND_GAP_SECONDS` apart, 5 by default). Sent emails appear in *Outreach → Sent*, follow-ups are scheduled, and the company becomes *contacted*.
+7. From then on, in *Outreach → Approval centre*, each email has two buttons: **Approve → Gmail Drafts** (Amira sends it from Gmail) and **Approve and send** (tick the confirm box that names the recipient and Amira's mailbox; it goes out at once). With two or more waiting, the top of the page offers **Approve all → Gmail Drafts** and **Approve all and send** (tick its confirm box first; at most `DAILY_EMAIL_LIMIT` a day, `SEND_GAP_SECONDS` apart, 5 by default). Sent emails appear in *Outreach → Sent*, the company becomes *contacted*, and its one follow-up is planned for 3 business days later. The app sends it by itself while it is open; approving the email approved it too.
 
 To stop everything: *Settings → Stop all outreach*. Back to test mode: `APP_ENV=dev`, `OUTBOUND_MODE=test`, and remove the `DATABASE_PATH` line. Google ends Amira's Gmail connection every 7 days while the Google app is in *Testing*: when a send says her Gmail is not ready, run `python -m app.cli gmail-connect` as Amira.

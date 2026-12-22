@@ -9,7 +9,7 @@ AMIRA_PW = "AmiraPassw0rd!"
 
 
 _APP_ENV_VARS = ("APP_ENV", "DATABASE_PATH", "TOKEN_PEPPER", "OUTBOUND_MODE", "TEST_EMAIL_ADDRESS",
-                 "DAILY_EMAIL_LIMIT", "COMPANY_WEBSITE", "FOLLOWUP_DAYS", "SESSION_TTL_MINUTES",
+                 "DAILY_EMAIL_LIMIT", "COMPANY_WEBSITE", "FOLLOWUP_BUSINESS_DAYS", "SESSION_TTL_MINUTES",
                  "AUTO_GMAIL_DRAFT_ON_APPROVE", "GMAIL_CLIENT_SECRETS", "GEMINI_API_KEY", "GEMINI_MODEL",
                  "GEMINI_LIGHT_MODEL", "GEMINI_FALLBACK_MODELS", "GEMINI_SEARCH_MODEL", "GEMINI_SEARCH_MODELS",
                  "GOOGLE_PLACES_API_KEY", "CATALOGUE_AI_IMPORT", "SEND_GAP_SECONDS",
@@ -25,6 +25,18 @@ def _no_local_env(monkeypatch):
     for name in list(os.environ):
         if name in _APP_ENV_VARS or name.startswith("DISCOVERY_"):
             monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_app_database():
+    """The app keeps its database setup in Streamlit's cache for the whole process: without this, a page
+    test could open the database of the page test before it."""
+    import streamlit as st
+    from app import llm
+    st.cache_resource.clear()
+    llm._busy.clear()          # which Gemini models were overloaded a moment ago
+    yield
+    st.cache_resource.clear()
 
 
 @pytest.fixture(autouse=True)

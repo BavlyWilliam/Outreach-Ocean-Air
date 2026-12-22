@@ -34,8 +34,11 @@ def sd(s):
 
 @pytest.fixture
 def team(conn, s, owner, amira):
+    """Spanish is Amira's; Italian belongs to another seller. Nothing goes out as the System Owner."""
+    italian = auth.create_user(conn, s, owner, email="giulia@example.com", full_name="Giulia",
+                               role_code="sales_agent", password="GiuliaPassw0rd!")
     leads.set_language_owner(conn, s, owner, "es", amira.id)
-    leads.set_language_owner(conn, s, owner, "it", owner.id)
+    leads.set_language_owner(conn, s, owner, "it", italian)
     return owner, amira
 
 
@@ -88,10 +91,11 @@ def test_language_decides_owner_not_country(conn, s, team):
     ae_it, _ = company(conn, s, owner, "Dubai Italia DMC", "https://dubaiitalia.ae", "AE", "it", email=None)
     ae_en, _ = company(conn, s, owner, "Gulf Events", "https://gulfevents.ae", "AE", "en", email=None)
     row = lambda i: conn.execute("SELECT * FROM companies WHERE id=?", (i,)).fetchone()
+    italian = conn.execute("SELECT user_id FROM language_owners WHERE language_code='it'").fetchone()[0]
     assert row(mx)["assigned_user_id"] == amira.id and row(mx)["market_code"] == "ES_LATAM"
-    assert row(it)["assigned_user_id"] == owner.id and row(it)["market_code"] == "IT"
-    assert row(ae_it)["assigned_user_id"] == owner.id and row(ae_it)["market_code"] == "UAE"
-    assert row(ae_en)["assigned_user_id"] in (owner.id, amira.id)  # shared pool, by workload
+    assert row(it)["assigned_user_id"] == italian and row(it)["market_code"] == "IT"
+    assert row(ae_it)["assigned_user_id"] == italian and row(ae_it)["market_code"] == "UAE"
+    assert row(ae_en)["assigned_user_id"] in (italian, amira.id)   # shared pool, by workload, never the owner
     assert row(ae_en)["country_iso2"] == "AE" and row(ae_en)["preferred_language"] == "en"
 
 
@@ -271,6 +275,47 @@ def test_model_chain_falls_back_when_quota_is_used_up(s, monkeypatch):
     with pytest.raises(llm.QuotaError, match="All Gemini models"):
         llm.gemini_transport(s.model_copy(update={"gemini_fallback_models": ()}), tier="light",
                              sleep=lambda x: None)("sys", "prompt")
+
+
+def test_an_overloaded_model_is_passed_over_at_once_and_asked_last_for_a_while(s, monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+    from app import llm
+    s = s.model_copy(update={"gemini_api_key": "k", "gemini_model": "big", "gemini_light_model": "lite",
+                             "gemini_fallback_models": ()})
+    tried, waits, down = [], [], {"big": "503"}
+
+    def fake_urlopen(req, timeout):
+        model = req.full_url.split("/models/")[1].split(":")[0]
+        tried.append(model)
+        if down.get(model) == "503":
+            raise urllib.error.HTTPError(req.full_url, 503, "x", {}, io.BytesIO(b'{"error": {"message": "high demand"}}'))
+        if down.get(model) == "silent":
+            raise TimeoutError("timed out")
+
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b'{"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}'
+        return R()
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    call = llm.gemini_transport(s, sleep=waits.append)
+    assert call("sys", "prompt")[1]["model"] == "lite" and tried == ["big", "lite"] and not waits
+    call("sys", "the next draft in the batch")
+    assert tried == ["big", "lite", "lite"]                    # the overloaded one is not asked first again
+    llm._busy.clear()
+    down["big"] = "silent"                                     # connected, but never answers
+    assert call("sys", "prompt")[1]["model"] == "lite" and not waits
+    # All of them overloaded: the whole chain again after a pause, and whichever recovers answers.
+    down["lite"] = "503"
+    tried.clear()
+    wait = llm.gemini_transport(s, sleep=lambda x: waits.append(x) or down.pop("big", None))
+    assert wait("sys", "prompt")[1]["model"] == "big" and waits == [5]
+    down["big"], waits[:] = "503", []
+    with pytest.raises(llm.LLMError, match="overloaded right now.*HTTP 503"):
+        call("sys", "prompt")
+    assert waits == [5, 15]                                    # and then it gives up, with a clear message
 
 
 def test_csv_import_reports_bad_rows(conn, s, team, tmp_path):
@@ -515,7 +560,7 @@ def test_send_in_test_mode_records_everything(conn, s, team):
     assert m["status"] == "sent" and m["sent_to"] == "tester@example.com"
     i = conn.execute("SELECT * FROM interactions WHERE message_id=?", (mid,)).fetchone()
     assert (i["direction"], i["channel"], i["language_code"]) == ("outbound", "email", "es")
-    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE message_id=?", (mid,)).fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE message_id=?", (mid,)).fetchone()[0] == 1
     assert conn.execute("SELECT status FROM companies WHERE id=?", (cid,)).fetchone()[0] == "contacted"
     # a second first contact to the same company is refused
     with pytest.raises(messages.MessageError):
@@ -614,30 +659,6 @@ def test_business_reply_mentioning_low_season_is_not_an_opt_out(conn, s, team):
     inbox.sync_replies(conn, s, box)
     assert not leads.is_suppressed(conn, email="info@viajessol.es")
     assert conn.execute("SELECT status FROM companies WHERE id=?", (cid,)).fetchone()[0] == "replied"
-
-
-def test_follow_ups_are_drafts_max_two_and_skip_out_of_office(conn, s, team):
-    owner, amira = team
-    box = FakeMailProvider("amira@example.com")
-    cid, mid, thread = _sent_first_contact(conn, s, owner, amira, box)
-    box.add_reply(thread, from_address="info@viajessol.es", subject="Respuesta automática: fuera de la oficina",
-                  body="Estoy fuera de la oficina hasta el lunes.")
-    inbox.sync_replies(conn, s, box)
-    far = "2099-01-01T00:00:00Z"
-    r1 = inbox.run_due_follow_ups(conn, s, amira, None, now=far)
-    assert r1["drafted"] == 1                                   # step 2 waits for step 1
-    f1 = conn.execute("SELECT * FROM follow_ups WHERE step=1").fetchone()
-    d1 = messages.get(conn, f1["draft_message_id"])
-    assert (d1["kind"], d1["language_code"], d1["status"], d1["thread_id"]) == ("follow_up", "es", "draft", thread)
-    messages.submit(conn, s, amira, d1["id"])
-    with pytest.raises(PermissionDenied, match="first-contact"):  # follow-ups need the owner
-        messages.approve(conn, s, amira, d1["id"])
-    messages.approve(conn, s, owner, d1["id"])
-    messages.execute_email(conn, s, owner, d1["id"], box)
-    assert inbox.run_due_follow_ups(conn, s, amira, None, now=far)["drafted"] == 1
-    assert inbox.run_due_follow_ups(conn, s, amira, None, now=far)["drafted"] == 0
-    with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO follow_ups (message_id, step, due_at, created_at) VALUES (?,3,'x','x')", (mid,))
 
 
 def test_reply_rules():

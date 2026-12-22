@@ -6,6 +6,9 @@ never writes or sends messages and never creates Gmail drafts. Research
 (app/research.py) verifies each candidate on its own website before outreach.
 
 Sources (see app/discovery_guard.py for what each needs and costs):
+  * Overture Maps (free, no key, no billing): open business data, by far the most
+    travel companies per city; the likeliest fits come first (app/overture.py).
+    Permissive licences: may be stored and used commercially. Cached for a month.
   * OpenStreetMap (free, no key, no billing): businesses tagged as travel
     agencies / tour operators / 4-5 star hotels in a city, with their website.
     Data © OpenStreetMap contributors, ODbL: fine for internal use; credit it
@@ -51,19 +54,20 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import audit
 from . import discovery_guard as guard
+from . import overture
 from .auth import CurrentUser
 from .config import PROJECT_ROOT, Settings
 from .db import transaction, utcnow
 from .discovery_guard import DiscoveryError, SourceNotReady, SourceRefused  # noqa: F401 (re-exported)
 from .leads import (CompanyIn, ContactIn, LeadError, add_contact, add_social, canonical_domain, create_company,
-                    is_suppressed, social_platform, visible_companies_sql)
+                    domain_variants, is_suppressed, social_platform, visible_companies_sql)
 from .rbac import Perm
 
 COMPANY_TYPES = ["travel_agency", "tour_operator", "dmc", "hotel_resort", "concierge",
                  "corporate_travel", "events_mice", "cruise_shore", "other"]
 
 # Default result sizes per search (each is also capped by DISCOVERY_MAX_RESULTS).
-DEFAULT_LIMIT = {"openstreetmap": 10, "gemini_search": 5, "google_places": 10}
+DEFAULT_LIMIT = {"overture": 10, "openstreetmap": 10, "gemini_search": 5, "google_places": 10}
 
 # How each company type is searched for, per language. Native wording, not translations.
 TYPE_TERMS: dict[str, dict[str, str]] = {
@@ -135,7 +139,8 @@ Rules:
 # Always excluded, whatever config/discovery.yaml says. The YAML file adds to these.
 EXCLUDED_DOMAINS = {"booking.com", "expedia.com", "viator.com", "getyourguide.com", "civitatis.com",
                     "tripadvisor.com", "google.com", "wikipedia.org", "yelp.com", "kayak.com",
-                    "trivago.com", "airbnb.com", "klook.com", "musement.com"}
+                    "trivago.com", "airbnb.com", "klook.com", "musement.com",
+                    "oceanairtravels.com", "alkhayma.com"}      # Ocean Air itself is never a lead
 EXCLUSIONS_PATH = PROJECT_ROOT / "config" / "discovery.yaml"
 
 
@@ -300,7 +305,9 @@ def run_candidates(conn: sqlite3.Connection, actor: CurrentUser, run_id: int) ->
     rows = conn.execute(
         "SELECT c.id, c.name, c.website, c.status, c.research_status, s.is_new, s.source_url,"
         " s.evidence_json, s.snippet FROM company_sources s JOIN companies c ON c.id=s.company_id"
-        " WHERE s.run_id=?" + extra + " ORDER BY s.id", (run_id, *args)).fetchall()
+        " WHERE s.run_id=?" + extra +
+        # Overture Maps candidates are saved best last (run_overture_search): show the best first.
+        " ORDER BY CASE s.source WHEN 'overture' THEN -s.id ELSE s.id END", (run_id, *args)).fetchall()
     out = []
     for r in rows:
         urls = json.loads(r["evidence_json"] or "[]") or ([r["source_url"]] if r["source_url"] else [])
@@ -551,7 +558,7 @@ def run_places_search(conn: sqlite3.Connection, settings: Settings, actor: Curre
 
 def purge_expired_places_data(conn: sqlite3.Connection) -> int:
     """Clear Places-derived snippets older than 30 days (place ids are kept), and
-    expired OpenStreetMap cache entries."""
+    expired OpenStreetMap and Overture Maps cache entries."""
     cur = conn.execute("UPDATE company_sources SET snippet='', source_url=NULL, evidence_json='[]'"
                        " WHERE source='google_places' AND expires_at IS NOT NULL AND expires_at < ?", (utcnow(),))
     guard.purge_expired_cache(conn)
@@ -699,6 +706,97 @@ def run_osm_search(conn: sqlite3.Connection, settings: Settings, actor: CurrentU
         audit.log(conn, "discovery.run", actor_user_id=actor.id, environment=settings.app_env,
                   entity_type="discovery_run", entity_id=run_id,
                   details={"source": "openstreetmap", "location": location, **counts})
+    return run_id
+
+
+# --------------------------------------------------------------------------- Overture Maps (free)
+
+def run_overture_search(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
+                        query: overture.OvertureQuery, *, company_type: str, location: str, country_iso2: str,
+                        language: str | None = None, market_code: str | None = None, limit: int | None = None,
+                        sleep: Callable[[float], None] = time.sleep) -> int:
+    """The next `limit` new companies of this type in a city, likeliest fits first. The whole
+    answer is kept for DISCOVERY_OVERTURE_CACHE_DAYS: the same search again gives the next ones
+    without downloading. `found` on the run is how many companies the city has in total."""
+    actor.require(Perm.DISCOVERY_RUN)
+    if company_type not in overture.CATEGORIES:
+        raise DiscoveryError(f"Overture Maps has no reliable category for '{company_type}'. Use one of: "
+                             f"{', '.join(overture.CATEGORIES)}; or OpenStreetMap / CSV for the others.")
+    country = (country_iso2 or "").strip().upper()
+    if country not in overture.countries():
+        raise DiscoveryError(f"Overture Maps search needs a country code from our markets: {', '.join(overture.countries())}.")
+    city = overture.find_city(location, country)
+    if not city:
+        raise DiscoveryError(f"'{location.strip()}' is not in the city list for {country} (cities above 15,000 people). "
+                             "Check the spelling or use the nearest larger city.")
+    limit = guard.clamp_limit(settings, limit, DEFAULT_LIMIT["overture"])
+    if not language:                    # Italy: Italian, Brazil: Portuguese, UAE: English ...
+        language = conn.execute("SELECT m.default_language_code FROM countries c JOIN markets m ON m.code=c.market_code"
+                                " WHERE c.iso2=?", (country,)).fetchone()[0]
+    # The same city under another name ('Milan', 'Milano') is the same search.
+    cache_key = "overture:" + guard.params_key("overture", type=company_type, country=country, box=city.box)
+    with transaction(conn):
+        answer = guard.cache_get(conn, cache_key)
+        if answer is None:
+            guard.check_before_run(conn, settings, "overture")
+        run_id = _start_run(conn, actor, source="overture", market=market_code, language=language,
+                            query=f"Overture Maps: {company_type} in {city.name}, {country}",
+                            company_type=company_type, location=city.name, params_key=cache_key,
+                            from_cache=answer is not None)
+    counts = {"found": 0, "created": 0, "duplicates": 0, "skipped": 0}
+    if answer is None:
+        try:
+            guard.pace_and_count(conn, settings, "overture", sleep=sleep)
+            release, places = query(city.box, overture.CATEGORIES[company_type])
+            total, best = overture.shortlist(places, city, is_excluded_domain)
+        except Exception as e:
+            _fail_run(conn, settings, actor, run_id, "overture", counts, _as_discovery_error(e))
+            raise _as_discovery_error(e) from None
+        answer = {"release": release, "total": total, "companies": best}
+        with transaction(conn):
+            guard.cache_put(conn, "overture", cache_key, answer, settings.discovery.overture_cache_days)
+    with transaction(conn):
+        counts["found"] = answer["total"]
+        seen = {canonical_domain(r[0]) for r in conn.execute(
+            "SELECT DISTINCT c.domain FROM company_sources s JOIN companies c ON c.id=s.company_id"
+            " WHERE s.source='overture'")}
+        picked, new = [], 0
+        for c in answer["companies"]:
+            if new >= limit:
+                break
+            if c["domain"] in seen:             # given by an earlier search: no second sighting
+                counts["duplicates"] += 1
+                continue
+            picked.append(c)
+            variants = domain_variants(c["domain"])
+            known = conn.execute(f"SELECT 1 FROM companies WHERE domain IN ({','.join('?' * len(variants))})",
+                                 variants).fetchone()
+            new += not known and not is_suppressed(conn, domain=c["domain"])
+        # Best one last: research starts with the newest lead.
+        for c in reversed(picked):
+            why = f"Listed on Overture Maps as {company_type.replace('_', ' ')} in {c['city']}."
+            if c["regions"]:
+                why += f" Its name or web address mentions {', '.join(c['regions'])}."
+            before = counts["created"]
+            try:
+                fc = FoundCompany(name=c["name"], website=c["website"], city=c["city"], country_iso2=country,
+                                  company_type=company_type, source_urls=[c["url"]],
+                                  why_relevant=f"{why} Data: {overture.ATTRIBUTION}, release {answer['release']}.")
+            except ValidationError:
+                counts["skipped"] += 1
+                continue
+            cid = _store_candidate(conn, settings, actor, run_id, "overture", fc, language, counts, phone=c["phone"])
+            if cid and c["email"] and counts["created"] > before:   # never adds to a company we already had
+                try:
+                    add_contact(conn, settings, actor, cid, ContactIn(email=c["email"], source_url=c["url"]),
+                                in_transaction=True)
+                except ValueError:
+                    pass
+        _finish_run(conn, run_id, counts)
+        audit.log(conn, "discovery.run", actor_user_id=actor.id, environment=settings.app_env,
+                  entity_type="discovery_run", entity_id=run_id,
+                  details={"source": "overture", "location": city.name, "country": country,
+                           "release": answer["release"], **counts})
     return run_id
 
 

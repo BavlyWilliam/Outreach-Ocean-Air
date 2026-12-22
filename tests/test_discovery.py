@@ -123,7 +123,8 @@ def test_billed_sources_are_off_until_enabled_and_need_a_key(conn, settings, tea
 
 def test_source_status_says_what_each_source_needs_and_costs(conn, settings):
     rows = {r["code"]: r for r in guard.source_status(conn, cfg(settings, places_monthly_limit=5000))}
-    assert set(rows) == {"openstreetmap", "gemini_search", "google_places", "csv"}
+    assert set(rows) == {"overture", "openstreetmap", "gemini_search", "google_places", "csv"}
+    assert (rows["overture"]["key"], rows["overture"]["billing"]) == ("not needed", "not needed")
     assert (rows["openstreetmap"]["key"], rows["openstreetmap"]["billing"]) == ("not needed", "not needed")
     assert (rows["gemini_search"]["key"], rows["gemini_search"]["billing"]) == ("set", "optional (free tier: Gemini 2.5)")
     assert rows["gemini_search"]["models"].startswith("gemini-3.5-flash-lite → gemini-3.1-flash-lite")
@@ -283,9 +284,9 @@ def test_a_model_at_its_limit_is_skipped_and_the_next_one_searches(conn, setting
     # Next search: the paused model is not asked again.
     discovery.run_gemini_search(conn, s, amira, chain, company_type="dmc", location="Sevilla", language="es")
     assert (first.calls, second.calls) == (1, 2)
-    assert "gemini-3.5-flash-lite (paused until 08:00 UTC)" in guard.source_status(
-        conn, s.model_copy(update={"gemini_search_models": ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite")})
-    )[1]["models"]
+    status = {r["code"]: r for r in guard.source_status(
+        conn, s.model_copy(update={"gemini_search_models": ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite")}))}
+    assert "gemini-3.5-flash-lite (paused until 08:00 UTC)" in status["gemini_search"]["models"]
 
 
 def test_a_retired_model_is_skipped_too(conn, settings, team):
@@ -530,7 +531,7 @@ def test_suppressed_domain_is_skipped_by_discovery(conn, settings, team):
 
 def test_discovery_code_cannot_send_or_draft():
     """Discovery and its guard import nothing that sends mail, drafts or messages."""
-    for name in ("discovery.py", "discovery_guard.py"):
+    for name in ("discovery.py", "discovery_guard.py", "overture.py"):
         tree = ast.parse((ROOT / "app" / name).read_text(encoding="utf-8"))
         imported = {(n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}

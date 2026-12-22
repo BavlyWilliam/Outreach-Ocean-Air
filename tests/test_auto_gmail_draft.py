@@ -115,9 +115,9 @@ def test_owner_written_draft_speaks_in_the_sellers_name(conn, s, team):
     mid = spanish_draft(conn, s, owner, cid, contact)     # the owner writes it, Amira's mailbox sends it
     assert "Soy Amira, de OceanAir" in messages.get(conn, mid)["body"]
     own_cid, own_contact = company(conn, s, owner, "Viaggi Roma", "https://viaggiroma.it", "IT", "it",
-                                   email="info@viaggiroma.it")     # Italian belongs to the owner here
+                                   email="info@viaggiroma.it")     # Italian belongs to Giulia here
     it = drafting.draft_outreach(conn, s, owner, None, company_id=own_cid, contact_id=own_contact)
-    assert "sono Owner di OceanAir" in messages.get(conn, it)["body"]
+    assert "sono Giulia di OceanAir" in messages.get(conn, it)["body"]
 
 
 # ----------------------------------------------------------------- the approval always stands
@@ -164,10 +164,11 @@ def test_gmail_failure_keeps_the_approval(conn, s, team):
 
 
 def test_a_vp_language_owner_gets_a_clear_reason_not_a_silent_failure(conn, s, team, vp):
-    owner, _ = team
-    leads.set_language_owner(conn, s, owner, "es", vp.id)
+    owner, amira = team
     cid, contact = company(conn, s, owner)
-    mid = submitted(conn, s, owner, cid, contact)
+    mid = submitted(conn, s, amira, cid, contact)         # written while Amira had Spanish
+    leads.set_language_owner(conn, s, owner, "es", vp.id, move_open_work=True)
+    conn.execute("UPDATE companies SET assigned_user_id=? WHERE id=?", (vp.id, cid))
     boxes = Boxes(conn)
     r = messages.approve_and_place_draft(conn, s, owner, mid, provider_for=boxes)
     assert r["status"] == "skipped" and "cannot hold Gmail drafts" in r["message"]

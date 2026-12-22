@@ -7,6 +7,7 @@ Finds B2B partners on the internet (travel agencies, tour operators, DMCs, hotel
 ```mermaid
 flowchart LR
     subgraph FIND["1 · Find"]
+        V["Overture Maps (free)<br/>agencies, operators by city"]
         O["OpenStreetMap (free)<br/>agencies, operators, hotels by city"]
         G["Google Search via Gemini<br/>(grounded, in ES / IT / EN / AR)"]
         P["Google Places API"]
@@ -25,12 +26,12 @@ flowchart LR
     end
     subgraph DEAL["4 · Close"]
         I["Inbox sync: replies,<br/>opt-outs, bounces"]
-        F["Follow-ups (max 2, drafts)"]
+        F["One follow-up, automatic,<br/>approved with the first email"]
         Q["Quotation + discounts<br/>(15% / VP rule)"]
         B["Opportunities · bookings · revenue"]
     end
-    O & G & P & CSV --> R --> S --> M --> D --> C --> A --> X --> I
-    I --> F --> A
+    V & O & G & P & CSV --> R --> S --> M --> D --> C --> A --> X --> I
+    I -- "no reply" --> F --> X
     I --> Q --> A
     Q --> B
     DB[("SQLite<br/>(PostgreSQL later)")]
@@ -44,13 +45,14 @@ ui/ (Streamlit)  ─┐
                   ├─►  app/ services  ──►  SQLite  (one file per environment: dev, test, prod)
 app/cli.py ───────┘        │
                            ├─► Gemini (model chain: main for drafting, lite for routine jobs; every call in llm_calls)
+                           ├─► Overture Maps public files (free discovery; permissive licences; cached 30 days)
                            ├─► OpenStreetMap Overpass API (free discovery; ODbL, internal use; cached 7 days)
                            ├─► Google Places API (opt-in, billed; place id kept; other fields 30 days)
                            ├─► company websites (robots.txt, 1.5 s apart, https only)
                            └─► Gmail API (create drafts + read-only sync, per-user OAuth token in data/secrets/)
 ```
 
-**All rules live in Python services**, never in the UI or in AI prompts. The UI and CLI only call services; every service checks permissions and writes the audit log. Several rules are also database constraints (no approved message without an approver; no self-approved discount; max two follow-ups; append-only audit and approval logs).
+**All rules live in Python services**, never in the UI or in AI prompts. The UI and CLI only call services; every service checks permissions and writes the audit log. Several rules are also database constraints (no approved message without an approver; no self-approved discount; one follow-up per first email; append-only audit and approval logs).
 
 | Module | Responsibility |
 |---|---|
@@ -59,9 +61,10 @@ app/cli.py ───────┘        │
 | `app/auth.py`, `app/security.py`, `app/rbac.py` | Users, passwords, sessions, permissions per role |
 | `app/audit.py` | Append-only audit log |
 | `app/catalogue.py`, `app/importers/` | Products, restaurants, menus, typed prices (public / reference / partner) |
-| `app/leads.py` | Companies, dedupe by domain, contacts, social links, suppression, language-based assignment (and moving a language's untouched work to a new owner), email-domain check (DNS only), CSV export with the reason each lead fits, **interactions** |
+| `app/leads.py` | Companies, dedupe by domain, which records are the same company, the seller of a lead (`seller_for`, never the System Owner), the best contact for a first email, contacts, social links, suppression, language-based assignment (and moving a language's untouched work to a new owner), email-domain check (DNS only), CSV export with the reason each lead fits, **interactions** |
 | `app/language.py` | Language detection, opt-out lines, writing guidance, reply rules, commercial-term and claim detection |
-| `app/discovery.py` | OpenStreetMap (free), Gemini grounded search, Google Places, CSV import: candidates with evidence; never reads candidate sites or sends |
+| `app/overture.py` + `config/cities.tsv` | Overture Maps: finds the city, reads its part of the public files, one company per website, likeliest fits first |
+| `app/discovery.py` | Overture Maps and OpenStreetMap (free), Gemini grounded search, Google Places, CSV import: candidates with evidence; never reads candidate sites or sends |
 | `app/discovery_guard.py` + `config/discovery.yaml` | Quotas and costs: billed sources opt-in, daily/monthly limits, pacing, one search per source, pauses on 429/403, OSM cache, repeat guard; excluded domains |
 | `app/research.py` | Website research with verified evidence |
 | `app/scoring.py` + `config/scoring.yaml` | Deterministic score and gates |
@@ -72,7 +75,10 @@ app/cli.py ───────┘        │
 | `app/today.py`, `ui/today_page.py` | *Today*: what is waiting for each person and where to act |
 | `ui/theme.py`, `.streamlit/config.toml`, `assets/brand/` | Look and feel only (see *Interface conventions* below): theme colours, menu, page header, button roles, logo |
 | `app/mail.py` | Gmail provider, fake provider, HTML email with inline banners |
-| `app/inbox.py` | Reply sync (each mailbox reads only the threads it sent), rule-first classification, opt-outs, follow-up drafts |
+| `ui/draft_panel.py` | One draft on screen: recipient, preview, checks, save, submit, approve, approve and send; used by *Outreach* and *Companies* |
+| `app/inbox.py` | Reply sync (each mailbox reads only the threads it sent), rule-first classification, opt-outs |
+| `app/followups.py` | The one automatic follow-up: background check while the app is open, reads Gmail first, sends what is due |
+| `app/business_days.py` | Monday to Friday without the fixed public holidays |
 | `app/pricing.py` | Quotations, discount requests and authority |
 | `app/deals.py` | Opportunities (bulk deals) and bookings |
 | `app/assets.py` | Creative asset registry and approval |
@@ -94,8 +100,8 @@ Presentation only: nothing below changes a rule or a permission.
 
 | Action | Who may approve | Enforced in |
 |---|---|---|
-| First-contact **email** in Spanish, no prices or terms | Amira (sales manager, owns Spanish) or System Owner | `approvals.message_approval_refusal` |
-| Any message in Italian, any follow-up, WhatsApp, LinkedIn, reply | System Owner (or a VP) | same |
+| First-contact **email** in Spanish, no prices or terms, together with its follow-up | Amira (sales manager, owns Spanish) or System Owner | `approvals.message_approval_refusal` |
+| Any message in Italian, WhatsApp, LinkedIn, reply | System Owner (or a VP) | same |
 | Any message with prices, rates, discounts, a quote or a booking confirmation | System Owner (or a VP) | same + `language.is_commercial` |
 | Discount up to and including 15 % | Operational Manager = Amira; never her own request | `pricing.decide_discount` + DB CHECK |
 | Discount above 15 % | VP only (none yet: requests wait) | same |
@@ -119,7 +125,7 @@ Amounts are integers in minor units (fils, cents). Timestamps are UTC ISO-8601 t
 
 ## Multilingual
 
-English is the internal language. Outreach languages: **Spanish, Italian, English, Arabic**. The preferred language is detected from the company's website (`lang` attribute and words) and can be corrected by hand; a manual choice is never overridden. Messages stay in the conversation's language: follow-ups reuse the original message's language and thread. Drafts are written natively from per-language guidance and approved terminology, and a code check rejects text that is not in the message's language. Adding a language = a row in `languages` plus its stop words, opt-out line and guidance in `app/language.py`.
+English is the internal language. Outreach languages: **Spanish, Italian, English, Arabic**. The preferred language is detected from the company's website (`lang` attribute and words) and can be corrected by hand; a manual choice is never overridden. Messages stay in the conversation's language: the follow-up is in the first email's language and conversation. Drafts are written natively from per-language guidance and approved terminology, and a code check rejects text that is not in the message's language. Adding a language = a row in `languages` plus its stop words, opt-out line and guidance in `app/language.py`.
 
 ## Compliance by design
 
@@ -127,12 +133,13 @@ English is the internal language. Outreach languages: **Spanish, Italian, Englis
 |---|---|
 | Social media | LinkedIn, Instagram, Facebook, TikTok, X are **never fetched** (`web.NEVER_FETCH`). Public profile links are recorded from search results or the company's own website and verified by a person. LinkedIn messages are sent by a person from their own account |
 | OpenStreetMap | Data © OpenStreetMap contributors under ODbL: used internally, credited in the app, the lead list is never published; Overpass queried politely with an identified user agent |
-| Google Places | Place ids kept; other Places fields expire after 30 days (`purge-places`). The company record comes from the company's own website |
+| Overture Maps | Open data under CDLA Permissive 2.0, Apache 2.0 or CC0: may be stored and used commercially. Credited in the app and on each lead |
+| Google Places | Off, and best left off: Google's terms forbid saving business names and addresses, and the app would keep the name, website, city and phone (docs/DISCOVERY.md) |
 | Google Search grounding | Opt-in and billed. Search suggestions are stored and shown with the results, as Google requires; grounded results are never cached. Google's terms restrict collecting grounded links into a database and crawling them: review before production use (docs/DISCOVERY.md) |
 | API quotas and costs | Billed discovery sources off by default; daily and monthly limits (monthly below Google's free allowance); one search per source at a time; 429/403 pause the source, never retried (`discovery_guard.py`) |
 | Websites | robots.txt respected (an unreadable robots.txt, 5xx or timeout, means not allowed), polite pacing, https only, identified user agent |
 | WhatsApp Business | First message only with the contact's recorded opt-in; sent by a person |
-| Email | Opt-out line in the partner's language on every email; opt-outs and bounces suppress immediately and permanently; one first contact per company; max two follow-ups. Sending occurs manually in Gmail, so Gmail sending limits apply and the app cannot prevent a direct send. |
+| Email | Opt-out line in the partner's language on every email; opt-outs and bounces suppress immediately and permanently; one first contact per company, then one follow-up; no third email until the company replies (`messages.two_email_limit`). The app cannot prevent an email written directly in Gmail, but it reads Gmail before each first email and follow-up. |
 | Personal data | Prefer published generic addresses; every address keeps its source URL; minimal data |
 | AI | Untrusted text wrapped and labelled; structured outputs validated; quotes verified; no prices, reviews, availability, partnerships or confirmations in AI drafts |
 

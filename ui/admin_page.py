@@ -18,12 +18,11 @@ def dashboard(conn, settings, user) -> None:
     flash()
     queue = [q for q in messages.approval_queue(conn, user) if q["can_approve"]]
     pending_disc = conn.execute("SELECT COUNT(*) FROM discount_requests WHERE status='pending'").fetchone()[0]
-    due = conn.execute("SELECT COUNT(*) FROM follow_ups WHERE status='scheduled' AND due_at<=strftime("
-                       "'%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0]
+    planned = conn.execute("SELECT COUNT(*) FROM follow_ups WHERE status='scheduled'").fetchone()[0]
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Waiting for your approval", len(queue), icon=":material/approval:")
     c2.metric("Discount requests pending", pending_disc, icon=":material/percent:")
-    c3.metric("Follow-ups due", due, icon=":material/schedule:")
+    c3.metric("Follow-ups planned", planned, icon=":material/schedule_send:")
     c4.metric("Approved products", conn.execute("SELECT COUNT(*) FROM products WHERE status='approved'").fetchone()[0],
               icon=":material/verified:")
     if not user.can(Perm.REPORTS_VIEW):

@@ -27,6 +27,7 @@ Then in the app (as owner): **Creative assets** → approve the banners you want
 
 Sources, limits, costs and example searches: **docs/DISCOVERY.md**. Discovery only finds *candidates*; research verifies them, and a discovered company cannot get a first-contact message before research has read its website.
 
+0. **Lead discovery → Overture Maps (free), start here**: no key, no billing. Type, city and country; the likeliest fits come first, and the same search again gives the next ones. The first search of a city takes up to a minute.
 0. **Lead discovery → OpenStreetMap (free)**: no key, no billing. Travel agencies, tour operators and 4-5 star hotels that OpenStreetMap lists with a website, by city (use the local name: *Madrid, Barcelona, Ciudad de México, Bogotá, Milano, Roma, Dubai*) plus a country code so same-named cities elsewhere are skipped. Published emails and phones come with the source link. Data © OpenStreetMap contributors (ODbL): use it internally, credit it, never publish the lead list. Quality is mixed (it includes online agencies and small shops); research and scoring sort them.
 1. **Lead discovery → Google Search via Gemini** *(billed; off until `DISCOVERY_GEMINI_SEARCH_ENABLED=true`)*: e.g. *tour_operator · Madrid · Spanish*. The search runs in the prospect's language ("turoperador Madrid Dubái, Egipto o Marruecos"). Results are stored as companies, de-duplicated by website, with the pages they were found on and any public LinkedIn/Instagram links (unverified). OTAs, directories and social profiles as "websites" are skipped.
 2. **Google Places** *(billed; needs a billing account and `DISCOVERY_PLACES_ENABLED=true`)*: *travel_agency · Milano · Italian · IT* finds agencies with websites.
@@ -36,6 +37,7 @@ Sources, limits, costs and example searches: **docs/DISCOVERY.md**. Discovery on
 Command line equivalents:
 ```powershell
 python -m app.cli discovery-status
+python -m app.cli discover --source overture --type travel_agency --location Roma --country IT --language it
 python -m app.cli discover --source osm --type tour_operator --location Madrid --country ES --language es --market ES_LATAM
 python -m app.cli discover --source gemini --type tour_operator --location "Ciudad de México" --language es --market ES_LATAM
 python -m app.cli discover --source places --type travel_agency --location Milano --language it --region IT
@@ -43,21 +45,21 @@ python -m app.cli import-leads fitur_2027.csv --label "FITUR 2027"
 python -m app.cli research --pending 10
 ```
 
-**Check:** the same search twice adds no duplicates (a repeated Google search is refused unless forced; a repeated OpenStreetMap search comes from the cache); a company whose website is Spanish gets language *es* and lands with Amira; an Italian one with you; a Dubai company writing in English goes to the shared pool. Country and language stay separate (an Italian-speaking DMC in Dubai is UAE market, Italian language).
+**Check:** the same search twice adds no duplicates (a repeated Google search is refused unless forced; a repeated OpenStreetMap search comes from the cache); a company whose website is Spanish gets language *es*, an Italian one *it*; each lands with that language's owner (today Amira has them all), never with the System Owner. Country and language stay separate (an Italian-speaking DMC in Dubai is UAE market, Italian language).
 
 ## Phase 4: outreach with approval
 
 1. Company page → **Draft outreach**: contact, channel (email, WhatsApp, LinkedIn), language. With AI: native, personalised, only approved products; without AI: native templates. Banners in the right language are suggested automatically (approved ones only).
-2. **Outreach → My drafts**: edit (every save is a new version), choose banners, **Submit for approval**. Failing checks (red) block submission: wrong language, prices in an AI draft, reviews/awards/partnership claims, missing contact, suppressed address, WhatsApp without opt-in, second first-contact to the same company. Warnings (yellow) do not block but deserve a look: promotional claims ("guarantee", "exclusive", "the best"), a Spanish question without its opening "¿". The checks run again when you submit, so an address suppressed after drafting is caught there. AI drafts only say what a partner already sells when code finds that destination on the partner's own website; read every draft before submitting, as the free-tier lite model still makes small slips (a typo, mixing "Lei" and "voi").
-3. **Approval centre**: Amira sees and approves Spanish first-contact emails without prices. Everything else waits for you; the reason is shown.
-4. **Outbox → Create Gmail draft** (in test mode it is addressed to `TEST_EMAIL_ADDRESS` and shows the real recipient in the subject). Open the linked Gmail draft, review it, and send it yourself from Gmail. Return to Ocean Air and choose **Check whether it was sent** so the app records the sent copy and starts reply tracking. WhatsApp: *Open in WhatsApp* then *I sent it*. LinkedIn: copy, send from your own account, *I sent it*.
+2. **Outreach → My drafts**: edit (every save is a new version), choose the recipient and banners, then **Submit for approval**, or **Approve → Gmail Drafts** / **Approve and send** if you may approve it. Failing checks (red) block submission: wrong language, prices in an AI draft, reviews/awards/partnership claims, missing contact, suppressed address, WhatsApp without opt-in, second first-contact to the same company. Warnings (yellow) do not block but deserve a look: promotional claims ("guarantee", "exclusive", "the best"), a Spanish question without its opening "¿". The checks run again when you submit, so an address suppressed after drafting is caught there. AI drafts only say what a partner already sells when code finds that destination on the partner's own website; read every draft before submitting, as the free-tier lite model still makes small slips (a typo, mixing "Lei" and "voi").
+3. **Approval centre**: Amira sees and approves first-contact emails without prices in her languages. Everything else waits for you; the reason is shown.
+4. **Outbox → Create Gmail draft** (in test mode it is addressed to `TEST_EMAIL_ADDRESS` and shows the real recipient in the subject). Open the linked Gmail draft, review it, and send it from Gmail. Return to Ocean Air and press **Check Gmail**: the app records what was sent, starts reply tracking, and cancels what was deleted in Gmail. WhatsApp: *Open in WhatsApp* then *I sent it*. LinkedIn: copy, send from your own account, *I sent it*.
 
 **Check:** edit an approved message → it is a draft again (v2) and cannot be placed in Gmail until re-approved. The app verifies the sent copy by its Message-ID when reconciling. Sending happens in Gmail, so Gmail's own sending limits apply; the app cannot block a user from sending directly in Gmail.
 
 ## Phase 5: conversations
 
 * **Check inbox for replies** (or `python -m app.cli sync-inbox`): each reply becomes an inbound interaction. Rules first: bounce, opt-out ("baja", "cancellami", "unsubscribe", "إلغاء الاشتراك"), out-of-office, not interested. An opt-out or bounce suppresses the address immediately and cancels follow-ups. Other replies are classified by the AI with a confidence; you can correct any label.
-* **Draft due follow-ups** (or `python -m app.cli followups`): day 4 and day 10 (`FOLLOWUP_DAYS`), max two, same language and thread, only if there was no reply. Follow-ups are drafts that need your approval.
+* **One follow-up**, automatic: written and approved with the first email, sent from the seller's Gmail 3 business days later (`FOLLOWUP_BUSINESS_DAYS`, 0 = none) if nobody replied. The app checks every 30 minutes while it is open; `python -m app.cli followups` does one check without it. *Outreach → Follow-ups and inbox* lists what is planned, with **Do not send it**.
 * Company page → **Timeline**: every email in and out, WhatsApp, LinkedIn, call, meeting and note. Record calls and meetings there.
 
 ## Phase 6: quotations, discounts, bulk deals
@@ -79,6 +81,6 @@ python -m app.cli research --pending 10
 | Item | Why | Guide |
 |---|---|---|
 | `DISCOVERY_GEMINI_SEARCH_ENABLED=true` (billing optional) | Needs billing (Gemini 2.5 is closed to new users; Gemini 3 has no free search); the app tries `GEMINI_SEARCH_MODELS` in order | docs/SETUP-GOOGLE.md, docs/DISCOVERY.md |
-| Places API key (optional) + `DISCOVERY_PLACES_ENABLED=true` | Places discovery needs a billing account; OpenStreetMap is the free alternative | docs/SETUP-GOOGLE.md, docs/DISCOVERY.md |
+| Places API key (optional) + `DISCOVERY_PLACES_ENABLED=true` | Places discovery needs a billing account; Google's terms do not allow saving its results; Overture Maps is the free alternative | docs/SETUP-GOOGLE.md, docs/DISCOVERY.md |
 | Gmail OAuth client + `gmail-connect` | Sending and reply sync from your mailbox | docs/SETUP-GOOGLE.md |
 | Legal check of email outreach rules per country | Spain, Italy, UAE, Latin America differ | ARCHITECTURE.md, Compliance |

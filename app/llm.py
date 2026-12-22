@@ -79,18 +79,28 @@ def _post_with_retry(req: urllib.request.Request, timeout: int, attempts: int = 
             raise LLMError(f"Gemini HTTP {e.code}: {detail[:300]}") from None
         except urllib.error.URLError as e:
             raise LLMError(f"Could not reach Gemini: {e.reason}") from None
+        except TimeoutError:      # connected, but no answer in time: as good as overloaded
+            raise LLMError(f"Gemini HTTP 503: no answer within {timeout} seconds") from None
     raise LLMError("Gemini did not answer.")  # pragma: no cover
 
 
-def gemini_transport(settings: Settings, timeout: int = 90, *,
+BUSY_SECONDS = 120
+_busy: dict[str, float] = {}     # model -> until when it is asked last, after the ones that answer
+ROUND_PAUSES = (0, 5, 15)        # seconds before each round through the whole chain
+
+
+def gemini_transport(settings: Settings, timeout: int = 45, *,
                      tier: Literal["main", "light"] = "main", sleep=time.sleep) -> JSONModel:
     """A Gemini caller for one kind of work.
 
     tier="light" (catalogue extraction, research summaries, reply classification)
     uses the lite models; tier="main" (drafting outreach) tries the main model
     first. On the free tier each model has its own daily allowance, so when one
-    model's quota is used up, or it stays overloaded, the next one in the chain
-    answers. usage["model"] says which model did."""
+    model's quota is used up, or it is overloaded, the next one in the chain
+    is asked at once. Which model is overloaded changes by the minute, so when all of
+    them are, the whole chain is tried again after a short pause (ROUND_PAUSES). A model
+    that was just overloaded goes to the back for BUSY_SECONDS, so a batch of drafts does
+    not wait for it every time. usage["model"] says which model did."""
     if not settings.gemini_api_key:
         raise LLMError("GEMINI_API_KEY is not set in .env")
     chain = settings.model_chain(tier)
@@ -102,29 +112,39 @@ def gemini_transport(settings: Settings, timeout: int = 90, *,
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
         }).encode()
         last: LLMError | None = None
-        for model in chain:
-            req = urllib.request.Request(
-                GEMINI_URL.format(model=model), data=body, method="POST",
-                headers={"Content-Type": "application/json", "x-goog-api-key": settings.gemini_api_key})
-            try:
-                data = _post_with_retry(req, timeout, sleep=sleep)
-            except QuotaError as e:
-                last = e
-                continue
-            except LLMError as e:
-                if "HTTP 503" in str(e) or "HTTP 404" in str(e):  # overloaded or retired: next model
-                    last = e
+        out_of_quota: set[str] = set()
+        for pause in ROUND_PAUSES:
+            if pause:
+                sleep(pause)
+            now = time.monotonic()
+            for model in sorted((m for m in chain if m not in out_of_quota), key=lambda m: _busy.get(m, 0) > now):
+                req = urllib.request.Request(
+                    GEMINI_URL.format(model=model), data=body, method="POST",
+                    headers={"Content-Type": "application/json", "x-goog-api-key": settings.gemini_api_key})
+                try:
+                    data = _post_with_retry(req, timeout, attempts=1)
+                except QuotaError as e:
+                    out_of_quota.add(model)
+                    last = last or e
                     continue
-                raise
-            try:
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
-            except (KeyError, IndexError):
-                raise LLMError(f"Gemini returned no content: {str(data)[:300]}") from None
-            return text, {**data.get("usageMetadata", {}), "model": model}
-        if isinstance(last, QuotaError):
-            raise QuotaError(f"All Gemini models in the chain ({', '.join(chain)}) are out of free quota "
-                             "for today. Try again tomorrow, or enable billing (docs/SETUP-GOOGLE.md).")
-        raise last or LLMError("No Gemini model configured.")
+                except LLMError as e:
+                    if any(f"HTTP {code}" in str(e) for code in (429, 500, 503, 404)):  # overloaded or retired
+                        _busy[model] = time.monotonic() + BUSY_SECONDS
+                        last = e
+                        continue
+                    raise
+                try:
+                    text = data["candidates"][0]["content"]["parts"][0]["text"]
+                except (KeyError, IndexError):
+                    raise LLMError(f"Gemini returned no content: {str(data)[:300]}") from None
+                return text, {**data.get("usageMetadata", {}), "model": model}
+            if len(out_of_quota) == len(set(chain)):
+                raise QuotaError(f"All Gemini models in the chain ({', '.join(chain)}) are out of free quota "
+                                 "for today. Try again tomorrow, or enable billing (docs/SETUP-GOOGLE.md).")
+        if last is None:
+            raise LLMError("No Gemini model configured.")
+        raise LLMError(f"Gemini is overloaded right now: no model in the chain answered. Try again in a few "
+                       f"minutes. Last answer: {last}")
 
     return call
 

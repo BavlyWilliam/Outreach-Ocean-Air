@@ -12,10 +12,11 @@ Research (separate step) ──► reads up to 5 pages of their own site (robots
 Score + product match ──► Draft ──► checks ──► human approval ──► Gmail draft ──► you send
 ```
 
-## The four sources
+## The five sources
 
 | Source | Needs | Billing | What one search costs | Good for |
 |---|---|---|---|---|
+| **Overture Maps** | Nothing | No | Free. The first search of a city downloads 15 to 60 MB (up to a minute); after that it answers at once for 30 days | **Start here.** Travel agencies and tour operators, by far the most per city (Madrid 1,288, Roma 984, Dubai 388 agencies on 2026-12-22), likeliest fits first |
 | **OpenStreetMap** | Nothing | No | Free (public Overpass servers; keep volume modest) | Travel agencies, tour operators, 4-5★ hotels by city |
 | **Google Search via Gemini** | `GEMINI_API_KEY`, plus `DISCOVERY_GEMINI_SEARCH_ENABLED=true`. Needs billing: on the free tier Gemini 3 models cannot search and Gemini 2.5 is closed to new users (2026-12-20); Live models under trial | Optional | One Gemini prompt that may run several Google searches. Free tier: Gemini 2.5 Flash and Flash-Lite, up to 500 searched prompts a day together. Paid project: Gemini 3 models, 5,000 grounded prompts a month free, then $14 per 1,000 search queries. The app tries `GEMINI_SEARCH_MODELS` in order (default `gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-2.5-flash-lite, gemini-2.5-flash`): a model that answers "quota 0", "limit reached" or "not found" is paused on its own and the next one searches; the source pauses only when every model is at its limit, until the first one is free again | Any company type, searched in the prospect's language |
 | **Google Places API** | `GOOGLE_PLACES_API_KEY`, a Cloud **billing account**, plus `DISCOVERY_PLACES_ENABLED=true` | Yes | One Text Search request with the website field (Enterprise SKU): 1,000 a month free, then $35 per 1,000 | Businesses by type and city, with website |
@@ -30,13 +31,14 @@ All of this is enforced in `app/discovery_guard.py` (Python, not the UI), so the
 | Protection | Default | Setting in `.env` |
 |---|---|---|
 | Billed sources are off until switched on (a key alone is not enough) | off | `DISCOVERY_GEMINI_SEARCH_ENABLED`, `DISCOVERY_PLACES_ENABLED` |
-| Small result sizes: at most this many companies per search | 20 (defaults per search: OSM 10, Gemini 5, Places 10) | `DISCOVERY_MAX_RESULTS` (3-60) |
+| Small result sizes: at most this many companies per search | 20 (defaults per search: Overture 10, OSM 10, Gemini 5, Places 10) | `DISCOVERY_MAX_RESULTS` (3-60) |
 | Pause between two requests to the same source | 15 s | `DISCOVERY_MIN_INTERVAL_SECONDS` |
 | One search per source at a time (no concurrent Gemini searches, even from two browser tabs or two people) | always | — |
-| Daily request limits (UTC day) | OSM 40, Gemini 10, Places 20 | `DISCOVERY_OSM_DAILY_LIMIT`, `DISCOVERY_GEMINI_DAILY_LIMIT`, `DISCOVERY_PLACES_DAILY_LIMIT` |
+| Daily request limits (UTC day) | Overture 20 new cities, OSM 40, Gemini 10, Places 20 | `DISCOVERY_OVERTURE_DAILY_LIMIT`, `DISCOVERY_OSM_DAILY_LIMIT`, `DISCOVERY_GEMINI_DAILY_LIMIT`, `DISCOVERY_PLACES_DAILY_LIMIT` |
 | Monthly limits, set **below Google's free allowance** | Gemini 4,000 searches, Places 900 requests | `DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT`, `DISCOVERY_PLACES_MONTHLY_LIMIT` |
 | An identical Google search within N days is refused (its candidates are already saved) unless you tick *Run again anyway* / `--force` | 7 days | `DISCOVERY_REPEAT_DAYS` (0 = off) |
 | Identical OpenStreetMap queries are answered from a local cache (works even when OSM is paused or at its limit) | 7 days | `DISCOVERY_OSM_CACHE_DAYS` (0 = off) |
+| An Overture Maps city is downloaded once; the same search again gives the next companies from the local copy | 30 days | `DISCOVERY_OVERTURE_CACHE_DAYS` (0 = off) |
 
 **Paid usage needs your explicit decision.** The monthly defaults stay under the free allowance. Raising a monthly limit above it (Gemini 5,000, Places 1,000) is the decision to allow paid usage; the status panel then warns *"paid usage possible"*. For Gemini the app counts the Google searches each prompt actually ran (Gemini's `webSearchQueries` metadata). That is never fewer than the prompts Google counts for the free allowance, so the 4,000 default keeps you inside it. A search that starts just under the monthly limit can go over it by the few searches that one prompt runs.
 
@@ -57,10 +59,22 @@ After fixing the cause (for example enabling billing), the **owner** can clear a
 
 * **Own website only.** A result is kept only with its own website. Skipped (counted as *skipped* on the run): social profiles (LinkedIn, Instagram, Facebook, TikTok, X, YouTube), online travel agencies and marketplaces, review sites, directories and link-in-bio pages (`config/discovery.yaml`, plus a built-in list), Places results without a website or not operational, and domains on the do-not-contact list.
 * **De-duplication by company domain.** `https://www.Viajes-Sol.es/contacto`, `es.viajessol.es` and `m.viajessol.es` are one company: `viajessol.es` (language and device subdomains are folded; `.com.mx`-style country domains are respected). Seeing a known company again adds a sighting, never a second company.
-* **Evidence kept for every sighting** (`company_sources`): the source, all source URLs (Gemini: the pages it found the company on; OSM: the OpenStreetMap object; Places: the website Google lists), the reason it may fit, and whether it was new or already known. *Lead discovery → Candidates found by a search* shows them per run; the CLI prints them after each search.
-* **Retention** (unchanged): Google Places details other than the place id are cleared after 30 days (`python -m app.cli purge-places`, which also clears expired OSM cache entries). Gemini grounded results are never cached; the Google Search suggestions are stored with the run and shown, as Google requires.
+* **Evidence kept for every sighting** (`company_sources`): the source, all source URLs (Gemini: the pages it found the company on; Overture and OSM: the place on their map; Places: the website Google lists), the reason it may fit, and whether it was new or already known. *Lead discovery → Candidates found by a search* shows them per run; the CLI prints them after each search.
+* **Retention** (unchanged): Google Places details other than the place id are cleared after 30 days (`python -m app.cli purge-places`, which also clears expired OSM and Overture cache entries). Gemini grounded results are never cached; the Google Search suggestions are stored with the run and shown, as Google requires.
 
 To exclude more sites, add them to `config/discovery.yaml` (`excluded_domains` for exact domains, `excluded_brands` for a brand on many country domains, e.g. `tripadvisor` covers tripadvisor.es and tripadvisor.com.mx).
+
+## How the Overture Maps search works
+
+[Overture Maps](https://overturemaps.org) is an open dataset of businesses, published every month by the Overture Maps Foundation (Amazon, Meta, Microsoft, TomTom and others). `app/overture.py` reads only the part that covers the city.
+
+* **City.** Local or English name plus the country (`Roma` or `Rome`, IT). Cities above 15,000 people in our markets, from `config/cities.tsv` (GeoNames, CC BY 4.0). The search covers a square of 8 to 25 km around the centre, larger for larger cities.
+* **Types.** `travel_agency` and `tour_operator`. Its hotels carry no star rating and its event planners are mostly parties, so use OpenStreetMap or CSV for those.
+* **Kept:** open businesses with their own website, one per website (branches count once, under the name closest to the web address). Up to 400 per city and type.
+* **Order.** Only from the name and web address: our destinations (Egitto, Marruecos, Dubai...) first, then agencies that sound like they send people abroad; local tours, car rental, transfers, visas and airlines last. Between equals, a secure (https) address goes first, because research can read more of those. It decides who is researched first, not who fits: research and scoring do that. On the 49 homepages that could be read in Roma and Madrid (2026-12-22), 58% of the top results named one of our destinations, against 39% of the others. Expect research to fail on roughly one website in four: old addresses, broken certificates or robots.txt.
+* **Emails.** Kept only when the address is on the company's own domain. Otherwise research looks for one on the website.
+* **Search again for more.** The same city and type gives the next companies. *Found* on the run is how many the city has in total.
+* **Licence.** CDLA Permissive 2.0, Apache 2.0 or CC0 depending on the record: it may be stored and used commercially. If you ever publish or pass on the raw data, include its licence. Companies' addresses are still business contacts: the approval, opt-out and do-not-contact rules apply as for any lead.
 
 ## What discovery never does
 
@@ -71,14 +85,18 @@ To exclude more sites, add them to `config/discovery.yaml` (`excluded_domains` f
 
 ## Setup
 
-1. OpenStreetMap and CSV work with no setup.
+1. Overture Maps, OpenStreetMap and CSV work with no setup.
 2. Google Search via Gemini: billing on the Gemini key's Google project (docs/SETUP-GOOGLE.md §1), then in `.env`: `DISCOVERY_GEMINI_SEARCH_ENABLED=true`.
 3. Google Places: Places API (New) enabled, a restricted key and a billing account (docs/SETUP-GOOGLE.md §2), then `GOOGLE_PLACES_API_KEY=...` and `DISCOVERY_PLACES_ENABLED=true`.
 4. Restart the app (`streamlit run ui/streamlit_app.py`) and open **Lead discovery → Search sources** to check that each source says *Ready*.
 
 **Strongly recommended for Google sources:** in the Google Cloud console, also set a **budget alert** and lower the API's own daily quota (*APIs & Services → Places API (New) / Generative Language API → Quotas*). The app's limits protect against this app; Google's quotas protect against everything else using the key.
 
-**Google's terms for Search grounding.** The Gemini API additional terms (version effective 20 Nov 2025) restrict how grounded results may be used: no caching, no collecting the links programmatically into a database, and no using the links to choose pages to crawl. Storing companies found through grounded search and then researching their websites may conflict with those terms. Read the current terms (https://ai.google.dev/gemini-api/terms) and decide, with Ocean Air's legal adviser, before enabling this source in production. OpenStreetMap, CSV imports and the Places API do not have this restriction.
+**Google's terms for Search grounding.** The Gemini API additional terms (effective 23 March 2026, read 2026-12-22) forbid collecting the links by automated means, using them to build an index and using them to choose pages to crawl. Storing companies found through grounded search and then researching their websites is what this app does, so **leave this source off** unless Google or Ocean Air's legal adviser clears it (https://ai.google.dev/gemini-api/terms).
+
+**Google's terms for Places.** The Google Maps Platform terms (section 3.2.3, read 2026-12-22) forbid saving content outside Google's services, naming business names and addresses, and allow only the place id to be kept. This app's Places search saves the name, website, city and phone on the company, so **leave this source off** too unless it is cleared (https://cloud.google.com/maps-platform/terms). An earlier version of this page said Places had no such restriction; that was wrong.
+
+Overture Maps, OpenStreetMap (internal use) and your own CSV lists do not have these restrictions. Searching Google by hand and adding the companies you choose is fine too.
 
 ## Example searches
 
@@ -87,6 +105,9 @@ Command line (each asks for your app email and password):
 ```powershell
 # What each source needs, costs and has used today / this month
 python -m app.cli discovery-status
+
+# Overture Maps (free): the 10 likeliest travel agencies in Roma; run it again for the next 10
+python -m app.cli discover --source overture --type travel_agency --location Roma --country IT --language it --limit 10
 
 # OpenStreetMap (free): tour operators in Madrid, Spanish market, at most 10 new companies
 python -m app.cli discover --source osm --type tour_operator --location Madrid --country ES --language es --market ES_LATAM --limit 10
@@ -114,7 +135,7 @@ python -m app.cli research --pending 10
 
 In the app: **Lead discovery** → the tab of the source (its banner says what it needs and whether it can run) → search → pick the run under *Candidates found by a search* → **Companies** → *Research*.
 
-OpenStreetMap types: `travel_agency`, `tour_operator`, `dmc`, `corporate_travel` (all searched through OSM's travel-agency tags) and `hotel_resort` (4-5★ hotels). For concierge, events/MICE and cruise operators use Gemini, Places or CSV.
+OpenStreetMap types: `travel_agency`, `tour_operator`, `dmc`, `corporate_travel` (all searched through OSM's travel-agency tags) and `hotel_resort` (4-5★ hotels). For concierge, events/MICE and cruise operators use CSV.
 
 ## Tests
 
@@ -123,7 +144,7 @@ python -m pytest tests/test_discovery.py -v     # discovery only
 python -m pytest                                # everything
 ```
 
-No test touches the internet: `tests/conftest.py` switches off network access for the whole test run, and every provider (Gemini, Places, Overpass) is replaced by a fake. `tests/test_discovery.py` covers opt-in and keys, daily and monthly limits, Gemini search counting, result caps, pacing, one search at a time, repeated searches, every 429/403/503 case, the owner clearing a pause, the OSM cache and busy servers, evidence and reasons, domain de-duplication, exclusions, suppression, robots.txt, and that discovery code cannot send or draft.
+No test touches the internet: `tests/conftest.py` switches off network access for the whole test run, and every provider (Gemini, Places, Overpass, Overture) is replaced by a fake. `tests/test_overture.py` covers the Overture Maps search: cities, reading the files, order, what is saved, limits. `tests/test_discovery.py` covers opt-in and keys, daily and monthly limits, Gemini search counting, result caps, pacing, one search at a time, repeated searches, every 429/403/503 case, the owner clearing a pause, the OSM cache and busy servers, evidence and reasons, domain de-duplication, exclusions, suppression, robots.txt, and that discovery code cannot send or draft.
 
 ## Ideas taken from other open-source projects
 
@@ -138,6 +159,5 @@ Licences checked on 2026-12-05 (Sellbird on 2026-12-06). **No code was copied**;
 
 ## If you'd rather not use Google Places
 
-* **At your volume it costs nothing, but it needs a card.** Each search is one *Text Search Enterprise* request: the first 1,000 a month are free, and the app stops at 900 (`DISCOVERY_PLACES_MONTHLY_LIMIT`). Google still requires a billing account before the key works.
-* **Free and already in the app:** OpenStreetMap, and CSV import. For B2B travel the best free leads are usually **exhibitor lists of travel trade fairs** (for example FITUR in Madrid, BIT in Milan, TTG Travel Experience in Rimini, Arabian Travel Market in Dubai) and **member lists of travel-agency associations**: every company on them sells travel. Copy the list into a CSV with the columns `name`, `website`, `country_iso2`, `language` (and optionally `company_type`, `city`, `phone`) and run `import-leads file.csv --label "FITUR 2027"`, then research as usual.
-* **Free, not built yet: Overture Maps Places.** An open dataset of more than 64 million places with websites and phones, no key, under permissive licences (CDLA Permissive 2.0, Apache 2.0 or CC0 depending on the record's source). It is downloaded as GeoParquet and queried by area (for example with DuckDB), so it would become a fifth source like OpenStreetMap. Foursquare's open places data now needs a free account and token; Overture already includes part of it.
+* **Its terms do not allow what this app does with it** (see *Google's terms for Places* above). At your volume it would cost nothing, but it needs a card. Each search is one *Text Search Enterprise* request: the first 1,000 a month are free, and the app stops at 900 (`DISCOVERY_PLACES_MONTHLY_LIMIT`). Google still requires a billing account before the key works.
+* **Free and already in the app:** Overture Maps, OpenStreetMap, and CSV import. For B2B travel the best free leads are usually **exhibitor lists of travel trade fairs** (for example FITUR in Madrid, BIT in Milan, TTG Travel Experience in Rimini, Arabian Travel Market in Dubai) and **member lists of travel-agency associations**: every company on them sells travel. Copy the list into a CSV with the columns `name`, `website`, `country_iso2`, `language` (and optionally `company_type`, `city`, `phone`) and run `import-leads file.csv --label "FITUR 2027"`, then research as usual.

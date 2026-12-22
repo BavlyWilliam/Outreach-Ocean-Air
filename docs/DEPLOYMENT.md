@@ -35,7 +35,7 @@ b2b.oceanairtravels.com {
 0 3 * * 0   cd /srv/oceanair && .venv/bin/python -m app.cli purge-places
 ```
 
-`backup` and `purge-places` are server jobs (whoever can run them already holds the database file), so they need no login and are recorded in the audit log as `system`. Inbox sync and follow-up drafting act on someone's mailbox, so they run from the app's **Outreach → Follow-ups and inbox** buttons (or the CLI with a login). Copy backups off the server (e.g. a company storage bucket) daily.
+`backup` and `purge-places` are server jobs (whoever can run them already holds the database file), so they need no login and are recorded in the audit log as `system`. So does `followups`: it only sends follow-ups a person already approved. The app does the same by itself every 30 minutes from the first time someone opens it after a start; schedule the command (for example hourly) if the app is not always open. Inbox sync acts on someone's mailbox, so it runs from the app's **Outreach → Follow-ups and inbox** button (or the CLI with a login). Copy backups off the server (e.g. a company storage bucket) daily.
 
 ## Later: PostgreSQL
 

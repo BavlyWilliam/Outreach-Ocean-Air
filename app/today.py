@@ -13,7 +13,6 @@ from datetime import datetime, timedelta, timezone
 from . import outreach_control
 from .approvals import message_approval_refusal
 from .auth import CurrentUser
-from .db import utcnow
 from .mail import gmail_token_path
 from .messages import sender_refusal
 from .rbac import Perm
@@ -25,13 +24,12 @@ SECTIONS = (
     ("approve", "Waiting for your approval", "Outreach → Approval centre"),
     ("fix", "Your drafts sent back to you", "Outreach → My drafts"),
     ("to_gmail", "Approved emails to place in your Gmail", "Outreach → Outbox → Create Gmail draft"),
-    ("in_gmail", "In your Gmail Drafts: send them, then confirm", "Outreach → Outbox → Check whether it was sent"),
+    ("in_gmail", "In your Gmail Drafts: send them, then confirm", "Outreach → Outbox → Check Gmail"),
     ("manual", "Approved WhatsApp / LinkedIn messages to send yourself", "Outreach → Outbox → I sent it"),
     ("replies", f"Replies in the last {REPLY_DAYS} days", "Companies → open the company (timeline)"),
-    ("followups", "Follow-ups due", "Outreach → Follow-ups and inbox → Draft due follow-ups"),
     ("discounts", "Discount requests waiting for your decision", "Deals and quotations"),
-    ("unfinished", "Your drafts not submitted yet", "Outreach → My drafts → Submit"),
-    ("qualified", "Qualified companies nobody has written to yet", "Companies → open → Draft outreach"),
+    ("unfinished", "Your drafts, not approved or submitted yet", "Outreach → My drafts"),
+    ("qualified", "Qualified companies nobody has written to yet", "Companies → open → Draft the first email"),
 )
 
 
@@ -42,8 +40,7 @@ def _mine(actor: CurrentUser, alias: str = "c") -> tuple[str, list]:
     return "", []
 
 
-def build(conn: sqlite3.Connection, actor: CurrentUser, now: str | None = None) -> dict:
-    now = now or utcnow()
+def build(conn: sqlite3.Connection, actor: CurrentUser) -> dict:
     out: dict = {key: [] for key, _, _ in SECTIONS}
     mine, args = _mine(actor)
 
@@ -85,11 +82,6 @@ def build(conn: sqlite3.Connection, actor: CurrentUser, now: str | None = None) 
         " WHERE i.direction='inbound' AND i.occurred_at>=?"
         " AND coalesce(i.classification,'') NOT IN ('out_of_office','bounce','unsubscribe')" + mine
         + " ORDER BY i.occurred_at DESC", (since, *args))]
-
-    out["followups"] = [dict(r) for r in conn.execute(
-        "SELECT f.message_id AS first_message, c.name AS company, f.step, f.due_at AS due FROM follow_ups f"
-        " JOIN messages m ON m.id=f.message_id JOIN companies c ON c.id=m.company_id"
-        " WHERE f.status='scheduled' AND f.due_at<=?" + mine + " ORDER BY f.due_at", (now, *args))]
 
     levels = [lvl for lvl, perm in (("standard", Perm.DISCOUNT_APPROVE_STANDARD), ("high", Perm.DISCOUNT_APPROVE_HIGH))
               if actor.can(perm)]

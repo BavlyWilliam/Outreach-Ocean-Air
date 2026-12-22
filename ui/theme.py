@@ -246,8 +246,8 @@ def section(title: str, note: str = "") -> None:
             f'{html.escape(title)}</span>{n}</div>')
 
 
-def sending_chips(settings, gmail_connected: bool | None = None) -> list[str]:
-    """Chips for the sending mode and, when known, the user's Gmail connection."""
+def sending_chips(settings, gmail_connected: bool | None = None, whose: str = "") -> list[str]:
+    """Chips for the sending mode and, when known, the Gmail connection (of `whose` mailbox)."""
     out = []
     if settings.outbound_mode == "test":
         to = settings.test_email_address or "TEST_EMAIL_ADDRESS not set"
@@ -255,8 +255,9 @@ def sending_chips(settings, gmail_connected: bool | None = None) -> list[str]:
     else:
         out.append(chip("Live mode · emails go to real partners", "bad", "public"))
     if gmail_connected is not None:
-        out.append(chip("Gmail connected", "ok", "check_circle") if gmail_connected
-                   else chip("Gmail not connected", "bad", "link_off"))
+        name = f": {whose}" if whose else ""
+        out.append(chip(f"Gmail connected{name}", "ok", "check_circle") if gmail_connected
+                   else chip(f"Gmail not connected{name}", "bad", "link_off"))
     return out
 
 

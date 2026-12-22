@@ -9,7 +9,7 @@ Everything except Google Search discovery and Places works on a free Gemini key:
 * Each Gemini model has its own small daily allowance. The app uses a **chain**: drafting tries `GEMINI_MODEL` first; catalogue import, research and reply classification start on `GEMINI_LIGHT_MODEL`; both fall back along `GEMINI_FALLBACK_MODELS` when a model is out of quota or overloaded. `llm_calls.model` records which model answered.
 * When every model in the chain is out of quota, jobs stop with a clear message (no endless retries). Allowances reset daily (midnight US Pacific time). Re-run the job the next day: imports skip what is done.
 * Research keeps working without AI: emails, phones, social links and language come from code; only the summary needs the AI.
-* Discovery: use **OpenStreetMap** (free) and **CSV** imports. The two Google discovery sources are billed and stay **off** until you enable them in `.env` (see docs/DISCOVERY.md for limits and costs).
+* Discovery: use **Overture Maps** and **OpenStreetMap** (both free) and **CSV** imports. The two Google discovery sources are billed and stay **off** until you enable them in `.env` (see docs/DISCOVERY.md for limits and costs).
 
 ## 1. Gemini with Google Search grounding (lead discovery, needs billing)
 
@@ -22,9 +22,11 @@ The key in `.env` works for normal Gemini calls (catalogue import, research, dra
 
 Cost (Google's pricing and models pages, checked 2026-12-20): on the free tier, Gemini 3 Flash-Lite models cannot search (their free quota for it is 0), and Gemini 2.5 Flash and Flash-Lite, which could, are now closed to new API users ("no longer available to new users", seen on this project's key 2026-12-20). Google lists Google Search as supported on the free tier of the Live model `gemini-3.1-flash-live-preview`; `scripts/live_search_check.py` tests that on your key. On a paid project Gemini 3 models include 5,000 grounded prompts a month, then $14 per 1,000 search queries (one prompt can run several). The app tries the models in `GEMINI_SEARCH_MODELS` in order and moves on when one is at its limit, so with no billing every model is refused (quota 0) and the source rests until 08:00 UTC; a model Google has retired for the key rests for 30 days. The app's limits (`DISCOVERY_GEMINI_DAILY_LIMIT`, `DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT`, default 10 a day and 4,000 a month) keep you inside the free allowance; raising the monthly limit above it is your decision to pay. A 429 "quota" answer pauses the source until 08:00 UTC instead of retrying. Also set a budget alert on the project.
 
-Before using it in production, read the "Grounding with Google Search" section of the Gemini API terms: it restricts caching grounded results, collecting their links programmatically and using them to choose pages to crawl (see docs/DISCOVERY.md).
+**Not recommended for finding leads:** the "Grounding with Google Search" section of the Gemini API terms forbids collecting its links by automated means and using them to choose pages to crawl (see docs/DISCOVERY.md).
 
 ## 2. Places API (New)
+
+**Not recommended.** Google's terms forbid saving business names and addresses outside its services, which is what this app does with Places results (docs/DISCOVERY.md, *Google's terms for Places*). Use Overture Maps instead: free, no key, no card. The steps below are for the case that Google or Ocean Air's legal adviser clears it.
 
 **Use a separate Google Cloud project for Places**, not the one your Gemini key belongs to. Places needs a billing account; linking one to the Gemini key's project moves that project to the Gemini *paid* tier (Google requires a prepaid credit), and drafting and research would then be billed too. Billing is linked per project, so a Places-only project leaves the Gemini key on the free tier.
 
@@ -35,7 +37,7 @@ Before using it in production, read the "Grounding with Google Search" section o
 
 Cost: each search is one Text Search request asking for the website field, which Google bills as *Text Search Enterprise*: 1,000 free a month, then $35 per 1,000 (pricing page, 2026-12-05). The app asks for one page only (at most 20 results) and its limits (`DISCOVERY_PLACES_DAILY_LIMIT` 20, `DISCOVERY_PLACES_MONTHLY_LIMIT` 900) stay under the free allowance. Also set Google's own cap, which holds even if the key is used outside the app: *Places API (New) → Quotas → Text Search requests per day* = **30** (30 × 31 = 930, under the 1,000 free). A budget alert only sends an email; it does not stop charges.
 
-Terms: the app keeps the place id permanently and other Places data for 30 days only (`python -m app.cli purge-places` clears older data; schedule it weekly).
+What the app does: it keeps the place id permanently and clears the search snippet after 30 days, but the name, website, city and phone stay on the company (`python -m app.cli purge-places` clears older data; schedule it weekly).
 
 ## 3. Gmail (sending and reply tracking)
 

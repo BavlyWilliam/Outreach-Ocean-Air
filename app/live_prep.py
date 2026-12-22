@@ -180,7 +180,7 @@ def replace_gmail_drafts(conn: sqlite3.Connection, settings: Settings, actor: Cu
 
     Per email, in this order, so nothing is lost or sent twice:
       1. the banners must be approved (else skipped: approve them on Creative assets);
-      2. a draft already sent from Gmail is left alone (Check inbox records it);
+      2. a draft already sent, or deleted by hand, in Gmail is left alone (Check Gmail records it);
       3. the old draft is deleted in the seller's Gmail, then the new one is placed there.
     Returns {"replaced": [{"id", "company", "mailbox"}], "skipped": [{"id", "company", "reason"}]}."""
     actor.require(Perm.SETTINGS_MANAGE)
@@ -206,13 +206,11 @@ def replace_gmail_drafts(conn: sqlite3.Connection, settings: Settings, actor: Cu
             continue
         try:
             provider = provider_for(r["gmail_owner_user_id"])
-            sent = r["rfc822_message_id"] and provider.find_sent_by_message_id(r["rfc822_message_id"])
-            if sent:
-                skip("already sent from Gmail: press Check inbox to record it")
+            if messages._find_sent_copy(conn, settings, messages.get(conn, r["id"]), provider):
+                skip("already sent from Gmail: press Check Gmail in the Outbox to record it")
                 continue
-            if not provider.delete_draft(r["gmail_draft_id"]) and r["rfc822_message_id"] \
-                    and provider.find_sent_by_message_id(r["rfc822_message_id"]):
-                skip("sent from Gmail a moment ago: press Check inbox to record it")
+            if not provider.delete_draft(r["gmail_draft_id"]):    # sent or deleted by hand: never bring it back
+                skip("its draft is no longer in Gmail Drafts: press Check Gmail in the Outbox")
                 continue
         except Exception as e:  # noqa: BLE001 - MailError, not connected, expired, network
             skip(f"{r['mailbox'] or 'the seller'}'s Gmail: {str(e)[:200]} (the old draft is untouched)")

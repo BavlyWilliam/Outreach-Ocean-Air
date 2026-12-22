@@ -63,7 +63,7 @@ def test_approve_and_send_sends_from_amiras_mailbox_to_the_real_partner(conn, li
     assert (m["status"], m["approved_by"], m["sent_by"], m["sent_from"], m["sent_to"]) == \
         ("sent", owner.id, amira.id, "amira@example.com", "info@viajessol.es")
     assert m["external_id"] and m["rfc822_message_id"] == email.rfc822_message_id
-    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE message_id=?", (mid,)).fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM follow_ups WHERE message_id=?", (mid,)).fetchone()[0] == 1
     assert conn.execute("SELECT status FROM companies WHERE id=?", (cid,)).fetchone()[0] == "contacted"
     assert conn.execute("SELECT COUNT(*) FROM interactions WHERE message_id=? AND direction='outbound'",
                         (mid,)).fetchone()[0] == 1

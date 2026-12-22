@@ -17,7 +17,7 @@ import html
 import mimetypes
 from dataclasses import dataclass, field
 from email.message import EmailMessage
-from email.utils import formataddr, make_msgid, parseaddr
+from email.utils import formataddr, getaddresses, make_msgid, parseaddr
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -42,6 +42,7 @@ class MailItem:
     body: str
     sent_at: str
     headers: dict[str, str] = field(default_factory=dict)
+    is_draft: bool = False      # still being written in Gmail: not sent
 
 
 @dataclass
@@ -64,8 +65,22 @@ class MailProvider(Protocol):
     def send(self, email: OutgoingEmail) -> tuple[str, str]: ...      # (message id, thread id)
     def create_draft(self, email: OutgoingEmail) -> tuple[str, str]: ...  # (draft id, thread id)
     def delete_draft(self, draft_id: str) -> bool: ...  # True: deleted; False: no such draft (gone already)
+    def draft_exists(self, draft_id: str) -> bool: ...
     def find_sent_by_message_id(self, message_id: str) -> MailItem | None: ...
+    def find_sent_to(self, recipient: str) -> MailItem | None: ...  # newest email sent to an address or a domain
+    def find_received_from(self, sender: str, since: str) -> list[MailItem]: ...  # from an address or a domain
     def thread_messages(self, thread_id: str) -> list[MailItem]: ...
+
+
+def addressed_to(recipient: str, *headers: str | None) -> bool:
+    """Is `recipient` (an address, or a domain with its subdomains) among these To/Cc/Bcc headers?"""
+    wanted = recipient.strip().lower()
+    for _, address in getaddresses([h for h in headers if h]):
+        address = address.lower()
+        host = address.rsplit("@", 1)[-1]
+        if address == wanted or ("@" not in wanted and (host == wanted or host.endswith("." + wanted))):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- building the email
@@ -230,12 +245,49 @@ class GmailProvider:
             found = self._svc.users().messages().list(
                 userId="me", q=f"in:sent rfc822msgid:{bare_id}", maxResults=1).execute()
             items = found.get("messages", [])
-            if not items:
-                return None
-            m = self._svc.users().messages().get(
-                userId="me", id=items[0]["id"], format="full").execute()
+            return self._item(items[0]["id"]) if items else None
         except Exception as e:
             raise MailError(f"Could not check Gmail sent mail: {e}") from None
+
+    def find_sent_to(self, recipient: str) -> MailItem | None:
+        """The newest email this mailbox sent to an address ('info@agency.com') or to anyone at a
+        domain ('agency.com'): by the app, from a draft or by hand, even if it is in the bin now."""
+        try:
+            found = self._svc.users().messages().list(
+                userId="me", labelIds=["SENT"], q=f"to:{recipient}", includeSpamTrash=True, maxResults=10).execute()
+            for i in found.get("messages", []):          # newest first; Gmail's search is loose, so check
+                item = self._item(i["id"])
+                hdrs = {k.lower(): v for k, v in item.headers.items()}
+                if addressed_to(recipient, hdrs.get("to"), hdrs.get("cc"), hdrs.get("bcc")):
+                    return item
+        except Exception as e:
+            raise MailError(f"Could not check Gmail sent mail: {e}") from None
+        return None
+
+    def find_received_from(self, sender: str, since: str) -> list[MailItem]:
+        """Emails this mailbox got from an address or from anyone at a domain since a moment, in any
+        conversation: a partner may answer with a new email instead of a reply."""
+        after = int(datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+        try:
+            found = self._svc.users().messages().list(
+                userId="me", q=f"from:{sender} after:{after}", includeSpamTrash=True, maxResults=10).execute()
+            items = [self._item(i["id"]) for i in found.get("messages", [])]
+        except Exception as e:
+            raise MailError(f"Could not check Gmail for their answers: {e}") from None
+        return [i for i in items if addressed_to(sender, i.from_address) and i.sent_at >= since]
+
+    def draft_exists(self, draft_id: str) -> bool:
+        """False when the draft is gone: someone sent it or deleted it in Gmail."""
+        try:
+            self._svc.users().drafts().get(userId="me", id=draft_id, format="minimal").execute()
+        except Exception as e:  # googleapiclient.errors.HttpError and network errors
+            if getattr(getattr(e, "resp", None), "status", None) == 404:
+                return False
+            raise MailError(f"Could not check Gmail Drafts: {e}") from None
+        return True
+
+    def _item(self, gmail_id: str) -> MailItem:
+        m = self._svc.users().messages().get(userId="me", id=gmail_id, format="full").execute()
         payload = m.get("payload", {})
         hdrs = {h["name"]: h["value"] for h in payload.get("headers", [])}
         return MailItem(
@@ -243,10 +295,14 @@ class GmailProvider:
             from_address=parseaddr(hdrs.get("From", ""))[1].lower(),
             to_address=parseaddr(hdrs.get("To", ""))[1].lower(),
             subject=hdrs.get("Subject", ""), body=_plain_text(payload),
-            sent_at=_iso_from_ms(m.get("internalDate")), headers=hdrs)
+            sent_at=_iso_from_ms(m.get("internalDate")), headers=hdrs,
+            is_draft="DRAFT" in (m.get("labelIds") or []))
 
     def thread_messages(self, thread_id: str) -> list[MailItem]:
-        t = self._svc.users().threads().get(userId="me", id=thread_id, format="full").execute()
+        try:
+            t = self._svc.users().threads().get(userId="me", id=thread_id, format="full").execute()
+        except Exception as e:  # googleapiclient.errors.HttpError and network errors
+            raise MailError(f"Could not read the Gmail conversation: {e}") from None
         out = []
         for m in t.get("messages", []):
             hdrs = {h["name"]: h["value"] for h in m["payload"].get("headers", [])}
@@ -255,7 +311,8 @@ class GmailProvider:
                 from_address=parseaddr(hdrs.get("From", ""))[1].lower(),
                 to_address=parseaddr(hdrs.get("To", ""))[1].lower(),
                 subject=hdrs.get("Subject", ""), body=_plain_text(m["payload"]),
-                sent_at=_iso_from_ms(m.get("internalDate")), headers=hdrs))
+                sent_at=_iso_from_ms(m.get("internalDate")), headers=hdrs,
+                is_draft="DRAFT" in (m.get("labelIds") or [])))
         return out
 
 
@@ -313,6 +370,21 @@ class FakeMailProvider:
                 return next((item for item in self.threads.get(tid, [])
                              if item.from_address.lower() == self.address.lower()), None)
         return None
+
+    def find_sent_to(self, recipient: str) -> MailItem | None:
+        for i in range(len(self.sent) - 1, -1, -1):
+            email = self.sent[i]
+            if addressed_to(recipient, email.to):
+                return next((item for item in self.threads.get(email.thread_id or f"t{i + 1}", [])
+                             if item.external_id == f"m{i + 1}"), None)
+        return None
+
+    def find_received_from(self, sender: str, since: str) -> list[MailItem]:
+        return [i for items in self.threads.values() for i in items
+                if addressed_to(sender, i.from_address) and i.sent_at >= since]
+
+    def draft_exists(self, draft_id: str) -> bool:
+        return draft_id in self.drafts
 
     def send_draft(self, draft_id: str) -> tuple[str, str]:
         email = self.drafts.pop(draft_id)

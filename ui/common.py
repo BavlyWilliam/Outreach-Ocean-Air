@@ -116,6 +116,28 @@ def report_send(result: dict | None) -> None:
     st.rerun()
 
 
+def report_many(result: dict | None, one: bool = False) -> None:
+    """Flash the outcome of approving several messages (messages.approve_all / approve_drafts), then rerun.
+    one=True: it was a single draft, so say it without counting."""
+    if result is None:
+        return
+    sent, drafted, approved = len(result["sent"]), len(result["drafted"]), len(result["approved"])
+    if one:
+        done = ("Approved and sent." if sent else "Approved. It is in the seller's Gmail Drafts." if drafted
+                else "Approved." if approved else None)
+    else:
+        parts = [f"{sent} sent" if sent else "", f"{drafted} placed in Gmail Drafts" if drafted else "",
+                 f"{approved - sent - drafted} approved only" if approved > sent + drafted else ""]
+        done = (", ".join(p for p in parts if p) or "0 approved") + "."
+    if done:
+        st.session_state["flash"] = done
+    if result["skipped"]:
+        tail = " An approved email that did not go is in Outreach → Outbox." if approved > sent + drafted else ""
+        st.session_state["flash_warning"] = "Not done:\n\n" + "\n".join(
+            f"- #{s['id']} {s['company']}: {s['reason']}" for s in result["skipped"]) + (f"\n\n{tail}" if tail else "")
+    st.rerun()
+
+
 def model(settings: Settings, tier: str = "main"):
     """tier "light" for research and classification, "main" for drafting."""
     from app import llm

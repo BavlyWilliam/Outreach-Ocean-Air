@@ -45,8 +45,10 @@ class DiscoverySettings(BaseModel):
     max_results: int = Field(default=20, ge=3, le=60)          # ceiling per search, any source
     repeat_days: int = Field(default=7, ge=0, le=90)           # identical billed search refused within N days
     osm_cache_days: int = Field(default=7, ge=0, le=30)        # identical OpenStreetMap query answered from cache
+    overture_cache_days: int = Field(default=30, ge=0, le=60)   # same city and type answered from cache (monthly data)
     min_interval_seconds: int = Field(default=15, ge=0, le=600)  # pause between requests to the same source
     osm_daily_limit: int = Field(default=40, ge=0, le=1000)
+    overture_daily_limit: int = Field(default=20, ge=0, le=200)
     gemini_search_enabled: bool = False
     gemini_daily_limit: int = Field(default=10, ge=0, le=500)            # grounded prompts per UTC day
     gemini_monthly_query_limit: int = Field(default=4000, ge=0, le=1_000_000)  # Google searches per month
@@ -70,8 +72,10 @@ def load_discovery_settings() -> DiscoverySettings:
         max_results=_env_int("DISCOVERY_MAX_RESULTS", 20),
         repeat_days=_env_int("DISCOVERY_REPEAT_DAYS", 7),
         osm_cache_days=_env_int("DISCOVERY_OSM_CACHE_DAYS", 7),
+        overture_cache_days=_env_int("DISCOVERY_OVERTURE_CACHE_DAYS", 30),
         min_interval_seconds=_env_int("DISCOVERY_MIN_INTERVAL_SECONDS", 15),
         osm_daily_limit=_env_int("DISCOVERY_OSM_DAILY_LIMIT", 40),
+        overture_daily_limit=_env_int("DISCOVERY_OVERTURE_DAILY_LIMIT", 20),
         gemini_search_enabled=_env_bool("DISCOVERY_GEMINI_SEARCH_ENABLED"),
         gemini_daily_limit=_env_int("DISCOVERY_GEMINI_DAILY_LIMIT", 10),
         gemini_monthly_query_limit=_env_int("DISCOVERY_GEMINI_MONTHLY_QUERY_LIMIT", 4000),
@@ -102,7 +106,8 @@ class Settings(BaseModel):
     # request per page and used up the free quota. Off: catalogues are imported from a
     # reviewed JSON file (python -m app.cli import-file). CATALOGUE_AI_IMPORT=true turns it on.
     catalogue_ai_import: bool = False
-    followup_days: tuple[int, int] = (4, 10)
+    # The one follow-up: sent this many business days after the first email, if nobody replied. 0 = none.
+    followup_business_days: int = Field(default=3, ge=0, le=30)
     # After an approval, place the email straight in the assigned seller's Gmail Drafts
     # (their own mailbox, never sent by the app). Off: the seller presses "Create Gmail draft".
     auto_gmail_draft_on_approve: bool = True
@@ -130,8 +135,6 @@ class Settings(BaseModel):
     def _live_only_in_prod(self) -> "Settings":
         if self.outbound_mode == "live" and self.app_env != "prod":
             raise ValueError("OUTBOUND_MODE=live is only allowed with APP_ENV=prod.")
-        if self.followup_days[0] >= self.followup_days[1]:
-            raise ValueError("FOLLOWUP_DAYS must be increasing, e.g. 4,10")
         return self
 
 
@@ -161,7 +164,6 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
     """Build Settings from .env + environment, with optional overrides (tests)."""
     load_dotenv(env_file or PROJECT_ROOT / ".env", override=False)
     app_env = overrides.pop("app_env", None) or os.getenv("APP_ENV", "dev")
-    days = os.getenv("FOLLOWUP_DAYS", "4,10").split(",")
     values = {
         "app_env": app_env,
         # DATABASE_PATH may be relative to the project folder (data/oceanair_dev.sqlite3),
@@ -185,7 +187,7 @@ def load_settings(env_file: Path | None = None, **overrides) -> Settings:
         "catalogue_ai_import": _env_bool("CATALOGUE_AI_IMPORT"),
         "company_website": os.getenv("COMPANY_WEBSITE", "").strip(),
         "banner_company_name": _env_bool("BANNER_COMPANY_NAME", True),
-        "followup_days": (int(days[0]), int(days[1])),
+        "followup_business_days": int(os.getenv("FOLLOWUP_BUSINESS_DAYS", "3")),
         "session_ttl_minutes": int(os.getenv("SESSION_TTL_MINUTES", "480")),
         "auto_gmail_draft_on_approve": _env_bool("AUTO_GMAIL_DRAFT_ON_APPROVE", True),
     }

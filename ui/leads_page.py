@@ -1,6 +1,7 @@
 """Lead discovery and companies."""
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import tempfile
@@ -9,13 +10,15 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from app import discovery, discovery_guard as guard, drafting, leads, matching, research, scoring
+from app import (discovery, discovery_guard as guard, drafting, leads, matching, messages, overture, research,
+                 scoring)
 from app.leads import CompanyIn, ContactIn
 from app.rbac import Perm
 from app.research import latest_research
 from app.web import PoliteFetcher
 from ui import theme
 from ui.common import LANG_NAMES, MARKETS, flash, model, pretty_df, run_action, table, users
+from ui.draft_panel import approval_card, draft_editor, drafts_bar, preview
 
 TYPES = discovery.COMPANY_TYPES
 
@@ -53,16 +56,43 @@ def discovery_page(conn, settings, user) -> None:
                    f"same source: {d.min_interval_seconds} s. One search per source at a time. A source that "
                    "answers 'quota used up' or 'billing needed' is paused until the quota resets, never retried. "
                    f"Identical billed searches are refused for {d.repeat_days} days (their results are saved); "
-                   f"OpenStreetMap answers are reused for {d.osm_cache_days} days. Limits are set in .env.")
+                   f"OpenStreetMap answers are reused for {d.osm_cache_days} days, Overture Maps answers for "
+                   f"{d.overture_cache_days}. Limits are set in .env.")
         if user.can(Perm.SETTINGS_MANAGE):
-            for code in ("openstreetmap", "gemini_search", "google_places"):
+            for code in ("overture", "openstreetmap", "gemini_search", "google_places"):
                 if guard.pause_of(conn, code) and st.button(f"Clear the pause on {guard.SOURCES[code].label}",
                                                             key=f"unpause_{code}", icon=":material/play_arrow:"):
                     run_action(lambda: guard.clear_pause(conn, settings, user, code), "Pause cleared.")
-    tab_o, tab_g, tab_p, tab_csv, tab_manual = st.tabs(["OpenStreetMap (free)", "Google Search via Gemini (billed)",
-                                                        "Google Places (billed)", "Import CSV (free)",
-                                                        "Add manually"])
+    tab_v, tab_o, tab_csv, tab_manual, tab_g, tab_p = st.tabs([
+        "Overture Maps (free)", "OpenStreetMap (free)", "Import CSV (free)", "Add manually",
+        "Google Search via Gemini (billed)", "Google Places (billed)"])
     hi = d.max_results
+    with tab_v:
+        blocked = _source_banner(conn, settings, "overture")
+        with st.form("overture"):
+            st.caption("Open business data with the most travel companies per city. Those whose name suggests trips to "
+                       "our destinations come first. Search the same city again to get the next ones. "
+                       f"Data: {overture.ATTRIBUTION}.")
+            c1, c2, c3, c4 = st.columns(4, vertical_alignment="bottom")
+            ctype = c1.selectbox("Company type", list(overture.CATEGORIES), key="v_type",
+                                 format_func=lambda t: t.replace("_", " ").capitalize())
+            location = c2.text_input("City", "Madrid", key="v_loc")
+            names = dict(conn.execute("SELECT iso2, name FROM countries").fetchall())
+            codes = sorted(overture.countries(), key=lambda code: names.get(code, code))
+            country = c3.selectbox("Country", codes, index=codes.index("ES"), key="v_cc",
+                                   format_func=lambda code: names.get(code, code))
+            language = c4.selectbox("Language", [None, *LANG_NAMES], key="v_lang",
+                                    format_func=lambda code: LANG_NAMES.get(code, "Automatic"),
+                                    help="Automatic: the country's language. Research corrects it from their website.")
+            limit = st.slider("How many new companies at most", 1, hi, min(10, hi), key="v_lim")
+            if st.form_submit_button("Search Overture Maps", type="primary", icon=":material/search:"):
+                with st.spinner("Reading Overture Maps… the first search of a city can take a minute."):
+                    run_action(lambda: discovery.run_overture_search(
+                        conn, settings, user, overture.overture_client(), company_type=ctype, location=location,
+                        country_iso2=country, language=language, limit=limit),
+                        "Search finished. Open the run below to see the candidates; research them next.")
+        if blocked:
+            st.caption("Only cities searched before can be searched while this source is unavailable.")
     with tab_o:
         blocked = _source_banner(conn, settings, "openstreetmap")
         with st.form("osm"):
@@ -169,8 +199,8 @@ def discovery_page(conn, settings, user) -> None:
 
 
 def companies_page(conn, settings, user) -> None:
-    theme.page_header("Companies", "Every prospect and partner. Filter the list, then open a company to research it, "
-                      "add contacts, draft outreach and record what happened.")
+    theme.page_header("Companies", "Every prospect and partner. Tick a company to open it, write its first email and "
+                      "approve it right here. Tick several to draft to all of them.")
     flash()
     c1, c2, c3, c6, c4, c5 = st.columns(6)
     market = c1.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "All"))
@@ -188,15 +218,14 @@ def companies_page(conn, settings, user) -> None:
                                     "or sent are hidden by default.")
     rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search,
                                 sort=sort, first_email=first_email)
-    # The table key changes with the filters, so ticks never carry over to a different list.
-    picked = _company_table(rows, selectable=user.can(Perm.DRAFTS_CREATE),
-                            key=f"companies_{market}_{status}_{assigned}_{sort}_{search}_{first_email}")
-    if picked:
-        _draft_selected(conn, settings, user, picked)
+    # The table key changes with the filters and with the companies listed: ticks are row numbers, so in a
+    # table that kept its key they would move to other companies when a drafted one leaves the list.
+    filters = f"{market}_{status}_{assigned}_{sort}_{search}_{first_email}"
+    listed = hashlib.sha1(",".join(str(r["id"]) for r in rows).encode()).hexdigest()[:12]
     actions = st.container(horizontal=True)
     pending = [r["id"] for r in rows if r["status"] in ("new",)]
     if pending and user.can(Perm.LEADS_EDIT) and actions.button(
-            f"Research the {min(len(pending), 5)} newest new leads", type="primary", icon=":material/manage_search:"):
+            f"Research the {min(len(pending), 5)} newest new leads", icon=":material/manage_search:"):
         _research(conn, settings, user, pending[:5])
     actions.download_button("Download all companies with the reason each one fits (CSV)",
                        leads.export_csv(leads.export_rows(conn, user)).encode("utf-8-sig"),
@@ -209,13 +238,51 @@ def companies_page(conn, settings, user) -> None:
         if r is not None:
             st.success(f"Checked: {r['ok']} accept email, {r['no_mail'] + r['no_domain']} do not, "
                        f"{r['unknown']} could not be checked.")
-    if not rows:
+    picked = _company_table(rows, selectable=user.can(Perm.DRAFTS_CREATE), key=f"companies_{filters}_{listed}")
+    if len(picked) > 1:
+        _draft_selected(conn, settings, user, picked)
+    _just_drafted(conn, settings, user)
+
+    # One company stays open while you work on it, also when its new draft takes it off the list above.
+    if len(picked) == 1 and picked[0]["id"] != st.session_state.get("company_tick"):
+        st.session_state["company_open"] = (filters, picked[0]["id"])
+    st.session_state["company_tick"] = picked[0]["id"] if len(picked) == 1 else None
+    names = {r["id"]: f"{r['id']} · {r['name']} ({r['status']})" for r in rows}
+    kept_for, open_id = st.session_state.get("company_open") or (None, None)
+    if kept_for != filters:
+        open_id = None
+    elif open_id not in names:
+        try:
+            c = leads.get_company(conn, user, open_id)
+            names = {open_id: f"{open_id} · {c['name']} ({c['status']})", **names}
+        except (ValueError, PermissionError):     # no longer theirs to see
+            open_id = None
+    if not names:
         return
     st.divider()
-    labels = {f"{r['id']} · {r['name']} ({r['status']})": r["id"] for r in rows}
-    cid = labels[st.selectbox("Open a company", list(labels))]
+    ids = list(names)
+    cid = st.selectbox("Open a company", ids, index=ids.index(open_id) if open_id in ids else 0,
+                       format_func=names.get)
+    st.session_state["company_open"] = (filters, cid)
     with st.container(border=True, key=f"company_panel_{cid}"):
         company_detail(conn, settings, user, cid)
+
+
+def _just_drafted(conn, settings, user) -> None:
+    """The drafts made a moment ago for several ticked companies: read them and approve them here."""
+    ids = st.session_state.get("just_drafted") or []
+    rows = conn.execute("SELECT m.*, c.name AS company FROM messages m JOIN companies c ON c.id=m.company_id"
+                        f" WHERE m.id IN ({','.join('?' * len(ids))}) AND m.status IN ('draft','changes_requested')"
+                        " ORDER BY m.id", ids).fetchall() if ids else []
+    if not rows:
+        st.session_state.pop("just_drafted", None)
+        return
+    theme.section(f"Just drafted ({len(rows)})", "read them, then approve them all here, or change one in Outreach → My drafts")
+    drafts_bar(conn, settings, user, rows, key="just_drafted")
+    for m in rows:
+        with st.expander(f"#{m['id']} · {m['company']} · {LANG_NAMES.get(m['language_code'], m['language_code'])}"
+                         f" · {m['subject'] or ''}"):
+            preview(conn, m, settings)
 
 
 def _company_table(rows, selectable: bool, key: str) -> list[dict]:
@@ -231,7 +298,8 @@ def _company_table(rows, selectable: bool, key: str) -> list[dict]:
         st.dataframe(df, hide_index=True)
         return []
     event = st.dataframe(df, hide_index=True, on_select="rerun", selection_mode="multi-row", key=key)
-    st.caption("Tick companies on the left edge of the table to draft a first email to each of them.")
+    st.caption("Tick one company on the left edge to open it below and write to it. Tick several to draft a first "
+               "email to each of them.")
     return [data[i] for i in event.selection.rows if 0 <= i < len(data)]
 
 
@@ -266,10 +334,11 @@ def _draft_selected(conn, settings, user, picked: list[dict]) -> None:
         rerun=False)
     if result is None:
         return
+    st.session_state["just_drafted"] = [x["message_id"] for x in result["created"]]
     st.session_state["flash"] = (
         (f"{len(result['researched'])} researched, " if result["researched"] else "")
-        + f"{len(result['created'])} drafts created. Review them in Outreach → My drafts, then submit them "
-          "for approval.")
+        + f"{len(result['created'])} drafts created."
+        + (" Read them below, then approve them. They are also in Outreach → My drafts." if result["created"] else ""))
     if result["skipped"]:
         st.session_state["flash_warning"] = "Not drafted:\n\n" + "\n".join(
             f"- {s['company']}: {s['reason']}" for s in result["skipped"])
@@ -289,46 +358,80 @@ def _research(conn, settings, user, ids: list[int]) -> None:
 
 
 def _first_email_action(conn, settings, user, c: dict) -> None:
-    """The company's first email at a glance, with one button to draft it. A company found by
-    automatic search is researched first (its website is read), in the same click."""
+    """The company's first email, start to finish on its own page: write it, change it, approve it.
+    A company found by automatic search is researched first (its website is read), in the same click."""
     first = conn.execute(
-        "SELECT m.id, m.status, m.gmail_draft_id, u.full_name AS mailbox FROM messages m"
-        " LEFT JOIN users u ON u.id = m.gmail_owner_user_id WHERE m.company_id=? AND m.kind='first_contact'"
-        " AND m.status NOT IN ('cancelled','rejected') ORDER BY m.id DESC LIMIT 1", (c["id"],)).fetchone()
+        "SELECT m.*, u.full_name AS mailbox FROM messages m LEFT JOIN users u ON u.id = m.gmail_owner_user_id"
+        " WHERE m.company_id=? AND m.kind='first_contact' AND m.status NOT IN ('cancelled','rejected')"
+        " ORDER BY m.id DESC LIMIT 1", (c["id"],)).fetchone()
     if first:
-        where = (f" · in {first['mailbox']}'s Gmail Drafts" if first["gmail_draft_id"] and first["mailbox"] else "")
-        st.info(f"First email #{first['id']}: {first['status']}{where}. Open it under Outreach.",
-                icon=":material/mark_email_read:")
+        _first_email_status(conn, settings, user, first)
         return
     if not user.can(Perm.DRAFTS_CREATE) or c["status"] == "do_not_contact":
         return
+    clash = messages.first_contact_clash(conn, c["id"], under_way=("draft", "changes_requested", "submitted",
+                                                                   "approved", "failed"))
+    if clash:       # another record of this company, or an email recorded by hand
+        st.info(clash[2], icon=":material/mark_email_read:")
+        return
     research_first = drafting.needs_research(conn, c["id"]) and user.can(Perm.LEADS_EDIT)
     has_email = drafting.best_email_contact(conn, c["id"]) is not None
-    row = st.container(horizontal=True)
+    own = LANG_NAMES.get(c["preferred_language"])
+    langs = {None: f"The company's own: {own}" if own else "The company's own", **LANG_NAMES}
+    c1, c2, c3 = st.columns([1, 1.4, 1], vertical_alignment="bottom")
+    language = c1.selectbox("Email language", list(langs), format_func=langs.get, key=f"first_lang_{c['id']}",
+                            help="Dubai and other UAE companies usually work in English.")
+    extra = c2.text_input("What should the email focus on? (optional)", key=f"first_focus_{c['id']}",
+                          disabled=not settings.gemini_api_key)
+    use_ai = c3.checkbox("Write with AI (uses Gemini)", value=bool(settings.gemini_api_key),
+                         key=f"first_ai_{c['id']}", disabled=not settings.gemini_api_key)
     label = "Research and draft the first email" if research_first else "Draft the first email"
-    if row.button(label, type="primary", icon=":material/edit_note:", key=f"draft_first_{c['id']}",
-                  disabled=not (has_email or research_first)):
+    if st.button(label, type="primary", icon=":material/edit_note:", key=f"draft_first_{c['id']}",
+                 disabled=not (has_email or research_first)):
         fetch, light = PoliteFetcher(), model(settings, "light")
         with st.spinner("Reading their website and writing the email…" if research_first else "Writing the email…"):
             result = run_action(lambda: drafting.draft_many(
-                conn, settings, user, model(settings), [c["id"]],
+                conn, settings, user, model(settings) if use_ai else None, [c["id"]], language=language,
+                extra_instructions=extra if use_ai else "",
                 research=(lambda cid: drafting.research_and_score(conn, settings, user, fetch, light, cid))
                 if research_first else None), rerun=False)
         if result is not None:
             if result["created"]:
                 st.session_state["flash"] = ("Draft created in " + LANG_NAMES.get(
-                    messages_language(conn, result["created"][0]["message_id"]), "?")
-                    + ". Review it under Outreach → My drafts, then submit it for approval.")
+                    messages.get(conn, result["created"][0]["message_id"])["language_code"], "?")
+                    + ". Read it below, change it if needed, then approve it.")
             else:
                 st.session_state["flash_warning"] = "Not drafted: " + result["skipped"][0]["reason"]
             st.rerun()
-    row.caption("Uses the company's language; for another language, use the Draft outreach tab. "
-                + ("" if has_email or research_first else "Add a contact with an email address first."))
+    if not (has_email or research_first):
+        st.caption("Add a contact with an email address first (Contacts and social).")
 
 
-def messages_language(conn, message_id: int) -> str | None:
-    row = conn.execute("SELECT language_code FROM messages WHERE id=?", (message_id,)).fetchone()
-    return row["language_code"] if row else None
+def _first_email_status(conn, settings, user, m) -> None:
+    """Where the first email stands, with what this user can do about it."""
+    if m["status"] in ("draft", "changes_requested") and user.can(Perm.DRAFTS_CREATE):
+        theme.section("First email", "a draft: change it here, then approve it")
+        draft_editor(conn, settings, user, m)
+        return
+    if m["status"] == "submitted":
+        q = next((q for q in messages.approval_queue(conn, user) if q["id"] == m["id"]), None)
+        if q:
+            theme.section("First email", "waiting for approval")
+            approval_card(conn, settings, user, q)
+            return
+    where = {"sent": f"sent on {(m['sent_at'] or '')[:10]} to {m['sent_to'] or '?'}",
+             "approved": (f"approved, in {m['mailbox'] or 'the seller'}'s Gmail Drafts. Send it from Gmail"
+                          if m["gmail_draft_id"] else "approved, not in Gmail Drafts yet. See Outreach → Outbox"),
+             "failed": "approved, but sending failed. See Outreach → Outbox"}.get(m["status"], m["status"])
+    f = conn.execute("SELECT f.status, f.due_at, f.cancel_reason, s.sent_at FROM follow_ups f LEFT JOIN messages s"
+                     " ON s.id=f.draft_message_id WHERE f.message_id=?", (m["id"],)).fetchone()
+    follow = "" if not f else {
+        "scheduled": f" Follow-up planned for {f['due_at'][:10]}, unless they reply.",
+        "cancelled": f" No follow-up: {f['cancel_reason']}.",
+        "done": f" Follow-up sent on {(f['sent_at'] or '')[:10]}."}.get(f["status"], " Follow-up: see Outreach → Outbox.")
+    st.info(f"First email #{m['id']}: {where}.{follow}", icon=":material/mark_email_read:")
+    with st.expander("Read it", icon=":material/visibility:"):
+        preview(conn, m, settings)
 
 
 def company_detail(conn, settings, user, cid: int) -> None:
@@ -373,9 +476,10 @@ def company_detail(conn, settings, user, cid: int) -> None:
         if b2.button("Save language", icon=":material/translate:"):
             run_action(lambda: leads.set_language(conn, settings, user, cid, lang, source="manual"), "Language saved.")
         if user.can(Perm.LEADS_REASSIGN):
-            people = users(conn)
-            to = b3.selectbox("Assign to", list(people), format_func=people.get)
-            if b3.button("Reassign", icon=":material/swap_horiz:"):
+            people = {uid: name for uid, name in users(conn).items() if leads.can_send_outreach(conn, uid)}
+            to = b3.selectbox("Assign to", list(people), format_func=people.get, help="Emails go out from this person.",
+                              index=list(people).index(c["assigned_user_id"]) if c["assigned_user_id"] in people else 0)
+            if b3.button("Reassign", icon=":material/swap_horiz:", disabled=to is None):
                 run_action(lambda: leads.reassign(conn, settings, user, cid, to), "Reassigned.")
         if user.can(Perm.SUPPRESSION_MANAGE) and c["domain"] and st.button(
                 "Do not contact this company (suppress domain)", key=f"{theme.DANGER}suppress{cid}",

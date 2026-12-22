@@ -122,10 +122,10 @@ def test_one_language_for_the_whole_batch(conn, s, team):
     ("es", "adaptamos nuestros circuitos"), ("it", "adattiamo i nostri tour"), ("en", "we adapt our tours"),
     ("pt", "adaptamos nossos roteiros"), ("ar", "نكيّف جولاتنا")])
 def test_template_email_leads_with_flexibility_and_names_no_tour_without_approval(language, words):
-    subject, body = drafting.fallback_text(language, "first_contact", company="Viajes Sol", sender="Amira")
+    subject, body = drafting.fallback_text(language, company="Viajes Sol", sender="Amira")
     assert words in body and "—" not in body and "{" not in body
     assert "\n\n\n" not in body
-    _, with_tours = drafting.fallback_text(language, "first_contact", company="Viajes Sol", sender="Amira",
+    _, with_tours = drafting.fallback_text(language, company="Viajes Sol", sender="Amira",
                                            names="Dubai Desert Safari")
     assert "Dubai Desert Safari" in with_tours and "Dubai Desert Safari" not in body
 

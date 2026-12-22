@@ -10,6 +10,8 @@ Messages (owner decision 2026-12-01):
       - it contains no prices, discounts, rates or other commercial terms,
       - it is not linked to a quotation.
   * Nobody else approves. The AI never approves anything.
+  * A first email and its one follow-up are approved together (owner decision 2026-12-22): the
+    approver reads both texts, and the app sends the second by itself (app/followups.py).
 
 Quotations: anything with prices needs quotes.approve (owner, VP).
 Discounts: see app/pricing.py.
@@ -33,8 +35,10 @@ def content_hash(*parts) -> str:
 def message_hash(conn: sqlite3.Connection, msg: sqlite3.Row | dict) -> str:
     assets = [r[0] for r in conn.execute(
         "SELECT asset_id FROM message_assets WHERE message_id=? ORDER BY asset_id", (msg["id"],))]
+    # The follow-up is approved with its first email. Without one the hash is what it always was.
+    follow_up = [msg["follow_up_body"]] if msg["follow_up_body"] else []
     return content_hash(msg["channel"], msg["language_code"], msg["contact_id"], msg["subject"] or "",
-                        msg["body"], assets, msg["quote_id"])
+                        msg["body"], assets, msg["quote_id"], *follow_up)
 
 
 def owned_languages(conn: sqlite3.Connection, user_id: int) -> set[str]:

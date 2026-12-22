@@ -158,7 +158,7 @@ def acceptable_email(email: str, domain: str, company_name: str = "") -> bool:
 
 
 def extract_emails(html: str, domain: str, company_name: str = "") -> list[str]:
-    found = {e.lower().rstrip(".") for e in EMAIL_RE.findall(html)}
+    found = {e.lower().rstrip(".") for e in EMAIL_RE.findall(html.replace("%20", " "))}   # "mailto:%20info@..."
     found = {e for e in found if acceptable_email(e, domain, company_name)}
     # Own domain first, generic addresses (info@) before personal ones.
     from .leads import GENERIC_LOCALPARTS
@@ -271,7 +271,8 @@ def research_company(conn: sqlite3.Connection, settings: Settings, actor: Curren
                 "UPDATE companies SET description=?, target_customers=?, size_hint=?,"
                 " destinations_of_interest=?,"
                 # A type from a discovery source is only a hint; the website reading is better.
-                " company_type_code=CASE WHEN lead_source IN ('openstreetmap','gemini_search','google_places')"
+                " company_type_code=CASE WHEN lead_source IN ('overture','openstreetmap','gemini_search',"
+                "   'google_places')"
                 "   OR company_type_code IS NULL THEN ? ELSE company_type_code END,"
                 " status=CASE WHEN ? = 0 AND status IN ('new','researching') THEN 'not_fit' ELSE status END"
                 " WHERE id=?",

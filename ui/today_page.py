@@ -5,7 +5,7 @@ import html
 
 import streamlit as st
 
-from app import outreach_control, today
+from app import followups, outreach_control, today
 from app.rbac import Perm
 from ui import theme
 from ui.common import flash, run_action, table
@@ -28,6 +28,9 @@ def render(conn, settings, user) -> None:
         st.warning("Test mode, but TEST_EMAIL_ADDRESS is empty in .env, so no Gmail draft can be created. "
                    "Set it (e.g. TEST_EMAIL_ADDRESS=bavlywilliamwork@gmail.com) and restart the app.",
                    icon=":material/warning:")
+    last = followups.last_check(conn) if settings.followup_business_days and user.can(Perm.MESSAGES_SEND) else None
+    if last and last["problem"]:
+        st.warning(f"The automatic follow-ups had a problem: {last['problem']}", icon=":material/schedule_send:")
     if today.total(items) == 0:
         st.success("Nothing needs you right now.", icon=":material/task_alt:")
         return

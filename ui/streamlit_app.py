@@ -12,13 +12,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pandas as pd  # installed with streamlit
 import streamlit as st
 
-from app import audit, auth, outreach_control
+from app import audit, auth, followups, outreach_control
 from app.config import ConfigError, get_settings
 from app.db import connect, migrate
 from app.rbac import Perm
 from app import today as today_mod
 from ui import admin_page, catalogue_page, commercial_page, leads_page, outreach_page, theme, today_page
-from ui.common import pretty_df
+from ui.common import mail_provider, model, pretty_df
 
 st.set_page_config(page_title="Ocean Air B2B", page_icon=theme.page_icon(), layout="wide")
 theme.apply()
@@ -26,11 +26,12 @@ theme.apply()
 
 @st.cache_resource
 def _prepare_database():
-    """Runs once per server start: create or upgrade the schema."""
+    """Runs once per server start: create or upgrade the schema, then keep sending due follow-ups."""
     s = get_settings()
     c = connect(s.database_path)
     migrate(c)
     c.close()
+    followups.start_background(s, lambda uid: mail_provider(s, uid), model(s, "light"))
     return s
 
 

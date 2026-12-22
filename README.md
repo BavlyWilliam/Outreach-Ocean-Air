@@ -2,7 +2,7 @@
 
 An internal platform that finds B2B partners for Ocean Air on the internet (travel agencies, tour operators, DMCs, hotels and resorts, concierge services, corporate travel, event and conference organisers, cruise and shore-excursion operators), researches them, drafts personalised outreach in their language (Spanish, Italian, English, Arabic), routes every message, quotation and discount through human approval, and records every interaction to close partner and bulk deals.
 
-Three markets: **Spanish-speaking**, **Italy** and the **UAE**, with a consolidated view. The System Owner approves and controls. Each email goes out from the mailbox of the seller its lead is assigned to; since going live (2026-12-20) every language is assigned to Amira, so every email goes out from her Ocean Air mailbox. Who is who on your laptop: [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md).
+Three markets: **Spanish-speaking**, **Italy** and the **UAE**, with a consolidated view. The System Owner approves and controls. Each email goes out from the mailbox of the seller its lead is assigned to; since going live (2026-12-20) every language is assigned to Amira, so every email goes out from her Ocean Air mailbox, signed by her. The System Owner approves and never appears as a sender. Who is who on your laptop: [docs/SETUP-LOCAL.md](docs/SETUP-LOCAL.md).
 
 **Approval first:** nothing reaches anyone outside the company without the required human approval, and any edit after approval withdraws it.
 
@@ -12,9 +12,9 @@ Three markets: **Spanish-speaking**, **Italy** and the **UAE**, with a consolida
 |---|---|---|
 | 1. Foundations | Environments, users and roles, email + password login (owner sets passwords), audit log | Done |
 | 2. Catalogue | All destinations, 90+ website tours, Morocco Collection (PDF), Al Khayma restaurant and menu, typed prices | Done |
-| 3. Discovery and research | OpenStreetMap (free), Google Search via Gemini and Google Places (both billed, opt-in, with quota and cost limits), CSV; website research with verified evidence; scoring; product matching | Done |
+| 3. Discovery and research | Overture Maps and OpenStreetMap (free), Google Search via Gemini and Google Places (both billed, opt-in, with quota and cost limits), CSV; website research with verified evidence; scoring; product matching | Done |
 | 4. Outreach and approval | Native drafts in ES/IT/EN/AR, checks, approval centre, Gmail Drafts for manual review and sending, WhatsApp/LinkedIn, 10 email banners | Done |
-| 5. Conversations | Every interaction recorded, inbox sync, opt-outs, bounces, follow-ups (max 2) | Done |
+| 5. Conversations | Every interaction recorded, inbox sync, opt-outs, bounces, one automatic follow-up | Done |
 | 6. Commercial | Quotations, discount authority (15% / VP), opportunities, bookings | Done |
 | 7. Reporting | Pipelines per market and consolidated; funnels by country, language, user, source, channel; revenue | Done |
 | 8. Daily use and safety | *Today* page per person, one switch that stops all outreach, one mailbox per seller, template-leftover and outside-link checks, email-domain check (DNS only), lead export with the reason each fits | Done |
@@ -24,8 +24,10 @@ Three markets: **Spanish-speaking**, **Italy** and the **UAE**, with a consolida
 | 12. Quota care | Catalogue reading by Gemini off by default (`CATALOGUE_AI_IMPORT`); catalogues come in as reviewed JSON files (`import-file`). Gemini 2.5 dropped from the search models (Google closed them to new users) and a quota of 0 recognised in Google's full answer. Trial scripts try Google's Live models by name on real lead searches in a throwaway database (`scripts/live_search_check.py`, `scripts/live_leads_trial.py`) | Done |
 | 13. Brazil | Portuguese as a fifth outreach language and Brazil as its own market: every Brazilian email is Portuguese with the full English translation under it (line *— English version —*), the opt-out line in both languages, checks that block an email without its translation; Portuguese reply rules, search terms and quotations; Portuguese takes the Spanish seller as owner | Done |
 | 14. Banners | Doha out of the Spanish and Italian headers and the destinations grid (Qatar: desert safari tile); 22 banners in Spanish, Italian, English and Portuguese, made in PhotoCraft; each email gets its language's header plus a banner that fits the partner, with the partner's name on every banner; *Replace Gmail drafts* puts new banners into emails already waiting in Gmail | Done |
+| 15. One sender, no repeats | The sender is always the lead's seller, never the System Owner; *Approve → Gmail Drafts* and *Approve and send* on every draft, in *My drafts* and on the company page; tick one company to research, draft and approve it in place; a company is never written to twice (same website, name or address, emails recorded by hand, and in live mode the seller's Gmail Sent); **Check Gmail** records what was sent or deleted in Gmail; first emails go to the general or sales address, not to accounts or support; an overloaded Gemini model is passed over at once | Done |
+| 16. One automatic follow-up | One personalised reminder per company, written with the first email, approved with it in the same click, and sent by the app from the seller's Gmail 3 business days later (`FOLLOWUP_BUSINESS_DAYS`) in the same conversation. Gmail is read first: a reply, opt-out, bounce or a second email written by hand cancels it. A company that has not replied never gets a third email | Done |
 
-Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **OpenStreetMap** and CSV imports. Optional with billing, off until enabled in `.env`: Google Search discovery via Gemini, Google Places (see [docs/DISCOVERY.md](docs/DISCOVERY.md) for limits and costs). Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
+Runs on a **free** Gemini key (model chain with lite-model fallback) and finds leads for free through **Overture Maps**, **OpenStreetMap** and CSV imports. Built but off, and best left off because Google's terms do not allow collecting leads with them: Google Search discovery via Gemini, Google Places (see [docs/DISCOVERY.md](docs/DISCOVERY.md)). Needed before sending: a Gmail OAuth client. See [docs/SETUP-GOOGLE.md](docs/SETUP-GOOGLE.md).
 
 ## Quick start (Windows, PowerShell)
 
@@ -39,7 +41,7 @@ python -m app.cli new-secret        # first time only: paste the output after TO
 # .env is the only settings file. Also fill in GEMINI_API_KEY and TEST_EMAIL_ADDRESS there.
 python -m app.cli init-db           # creates or upgrades data\oceanair_dev.sqlite3
 python -m app.cli create-owner      # first time only: email + password
-python -m pytest                    # all tests should pass (253)
+python -m pytest                    # all tests should pass (322)
 python -m app.cli register-assets   # the 10 email banners
 streamlit run ui/streamlit_app.py   # opens http://localhost:8501
 ```
