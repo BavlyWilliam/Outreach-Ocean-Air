@@ -1,19 +1,15 @@
-"""Round 10 (2026-12-22): emails the app used to miss, and choosing companies on the list.
+"""Round 10 (2026-12-22): emails the app used to miss.
 - No address on the first pages: the contact, legal, about and privacy pages of the same site are read too.
 - An address on the company's other domain is kept; data-protection mailboxes never are.
 - An address a site hides from programs is not decoded: the person is told which page to open.
-- "Find missing emails" does this for companies already researched, without AI, and scores them again.
-- Companies list: filter by country, "Select all", and companies marked not fit are written to only on request."""
+- "Find missing emails" does this for companies already researched, without AI, and scores them again."""
 import pytest
 
 from app import drafting, leads, research
 from app.leads import CompanyIn
 from app.web import FetchError
-from tests.test_amira_sends_everything import app  # noqa: F401 (fixture)
 from tests.test_draft_from_companies import PROFILE, discovered
-from tests.test_live_sending import second_company
 from tests.test_platform import FakeJSON, company, s, team  # noqa: F401 (fixtures)
-from tests.test_ui_smoke import app_env  # noqa: F401 (fixture)
 
 SITE = "https://viajessol.es"
 HOME = ('<html lang="es"><body><p>Somos un turoperador de Madrid con circuitos por Egipto y Marruecos para grupos.</p>'
@@ -132,33 +128,3 @@ def test_companies_by_country(conn, s, team):
     names = leads.company_countries(conn, owner)
     assert list(names) == ["ES", "AE", "?"] and names["ES"] == "Spain" and names["?"] == "Not known"
     assert list(leads.company_countries(conn, owner, "UAE")) == ["AE"]
-
-
-
-def test_ui_select_all_ticks_every_listed_company_but_not_fit_ones_wait_for_a_choice(app):
-    s, c, owner, _, _, open_page = app
-    ids = [second_company(c, s, owner, n)[0] for n in (1, 2)]
-    c.execute("UPDATE companies SET status='not_fit' WHERE id=?", (ids[0],))
-    at = open_page("Companies")
-    assert not [b for b in at.button if b.key == "bulk_draft"]
-    at.button(key="select_all").click().run()
-    assert not at.exception, at.exception
-    assert at.button(key="bulk_draft").label == "Research and draft 2 companies"      # three listed, one not fit
-    at.checkbox(key="bulk_not_fit").check().run()
-    assert at.button(key="bulk_draft").label == "Research and draft 3 companies"
-    assert not [b for b in at.button if b.key == "select_all"]                       # all are ticked already
-    at.button(key="select_none").click().run()
-    assert not [b for b in at.button if b.key in ("bulk_draft", "select_none")]
-
-
-def test_ui_country_filter_limits_what_select_all_ticks(app):
-    s, c, owner, _, _, open_page = app
-    company(c, s, owner, "Duna Tours", "https://dunatours.ae", "AE", "en", email="info@dunatours.ae")
-    company(c, s, owner, "Oasis Tours", "https://oasistours.ae", "AE", "en", email="info@oasistours.ae")
-    at = open_page("Companies")
-    country = next(b for b in at.selectbox if b.label == "Country")
-    assert country.options == ["All", "Spain", "United Arab Emirates"]
-    country.set_value("AE").run()
-    at.button(key="select_all").click().run()
-    assert not at.exception, at.exception
-    assert at.button(key="bulk_draft").label == "Research and draft 2 companies"

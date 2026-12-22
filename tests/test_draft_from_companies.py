@@ -2,7 +2,7 @@
 - Companies whose first email is already drafted, approved (in Gmail Drafts) or sent are hidden by default.
 - "Research and draft": a lead found by automatic search is researched first, then drafted, in one click.
 - One language for a whole batch (Dubai leads in English).
-- The first email leads with flexibility: tours adapted to the partner's programmes and designed on request."""
+- The template first email leads with flexibility: tours adapted to the partner's programmes and designed on request."""
 import pytest
 
 from app import drafting, leads, messages
@@ -141,7 +141,7 @@ def test_template_names_approved_tours_only_as_examples(conn, s, team):
     assert body.index("adaptamos") < body.index("Cairo Pyramids Tour")
 
 
-def test_gemini_is_told_flexibility_is_the_main_point(conn, s, team):
+def test_gemini_is_told_to_write_for_this_company_alone(conn, s, team):
     owner, amira = team
     cid, contact = company(conn, s, owner)
     model = FakeJSON({"subject": "Circuitos a medida", "body": "Hola, adaptamos circuitos a sus programas y "
@@ -149,7 +149,7 @@ def test_gemini_is_told_flexibility_is_the_main_point(conn, s, team):
     drafting.draft_outreach(conn, s, amira, model, company_id=cid, contact_id=contact)
     prompt = model.prompts[0][1]
     assert "flexible partner" in prompt and "designs private, group and special-interest tours" in prompt
-    assert "Make flexibility the main point" in prompt
+    assert "written for this company alone" in prompt
     assert "do not name specific tours" in prompt
 
 

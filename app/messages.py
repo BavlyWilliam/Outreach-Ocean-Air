@@ -191,7 +191,7 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
     if QATAR_RE.search(f"{subject or ''} {body}"):
         add("qatar", "warning", "Mentions Qatar. OceanAir offers only desert safaris in Qatar (near Doha): "
                                 "check the email offers nothing more there (no city tours, no itineraries).")
-    if lang.HYPE_RE.search(f"{subject or ''} {body}"):
+    if lang.HYPE_RE.search(lang.without_approved_wording(f"{subject or ''} {body}")):
         add("hype", "warning", "Promotional claim (guarantee, exclusive, the best ...): keep to plain facts.")
     if language == "es" and lang.spanish_question_without_opening_mark(f"{subject or ''}\n{body}"):
         add("punctuation", "warning", "A Spanish question is missing its opening '¿'.")
@@ -248,6 +248,10 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
         clash = first_contact_clash(conn, company_id, message_id)
         if clash:
             add(*clash)
+        alike = repeats_another(conn, company_id, language, body) if ai_generated and channel == "email" else None
+        if alike:
+            add("repetitive", "warning", f"{alike[1]:.0%} of this text is also in the email to {alike[0]}. "
+                                         "Make it more specific to this company.")
     if (follow_up_body or "").strip():
         said = {c["message"] for c in out}
         for c in check_message(conn, company_id=company_id, contact_id=contact_id, channel=channel, kind="follow_up",
@@ -256,6 +260,25 @@ def check_message(conn: sqlite3.Connection, *, company_id: int, contact_id: int 
             if c["message"] not in said:      # what is wrong with the company or the contact is said once
                 add(f"follow_up_{c['code']}", c["severity"], f"Follow-up: {c['message']}")
     return out
+
+
+REPETITIVE = 0.15     # of the five-word sequences; the emails of December 2026 the owner found repetitive had 15-35%
+
+
+def recent_first_emails(conn: sqlite3.Connection, company_id: int, language: str, limit: int) -> list[sqlite3.Row]:
+    """The last AI-written first emails to other companies in this language: company, subject, body."""
+    return conn.execute(
+        "SELECT c.name AS company, m.subject, m.body FROM messages m JOIN companies c ON c.id=m.company_id"
+        " WHERE m.kind='first_contact' AND m.channel='email' AND m.ai_generated=1 AND m.language_code=?"
+        " AND m.company_id != ? AND m.status NOT IN ('cancelled','rejected') ORDER BY m.id DESC LIMIT ?",
+        (language, company_id, limit)).fetchall()
+
+
+def repeats_another(conn: sqlite3.Connection, company_id: int, language: str, body: str) -> tuple[str, float] | None:
+    """(company, share) of the first email this text repeats most, when it repeats too much of it."""
+    share, name = max(((lang.shared_wording(body, r["body"]), r["company"])
+                       for r in recent_first_emails(conn, company_id, language, 60)), default=(0.0, ""))
+    return (name, share) if share >= REPETITIVE else None
 
 
 # A company gets one first contact. These are the other first contacts that block a new one:

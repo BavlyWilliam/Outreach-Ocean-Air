@@ -302,9 +302,9 @@ def default_assignee(conn: sqlite3.Connection, language: str | None) -> int | No
                            " WHERE lo.language_code=? AND u.is_active=1", (language,)).fetchone()
         if row:
             return row["user_id"]
-    # One seller owns every language (Amira): a lead whose language is not known yet is theirs too.
+    # One seller owns every language (Amira): a lead in any other language, or in none yet, is theirs too.
     owners = {r["user_id"] for r in conn.execute("SELECT user_id FROM language_owners WHERE user_id IS NOT NULL")}
-    if not language and len(owners) == 1 and can_send_outreach(conn, next(iter(owners))):
+    if len(owners) == 1 and can_send_outreach(conn, next(iter(owners))):
         return next(iter(owners))
     # Shared pool: the active seller with the fewest open leads (never the System Owner).
     row = conn.execute(
@@ -532,6 +532,16 @@ def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str 
                 " m.company_id=c.id AND m.kind='first_contact' AND m.status NOT IN ('cancelled','rejected'))")
     return conn.execute(sql + f" ORDER BY {COMPANY_SORTS.get(sort, COMPANY_SORTS['score'])} LIMIT ?",
                         (*args, limit)).fetchall()
+
+
+# OpenStreetMap often gives a city in the local script; the list and the emails use one name per city.
+CITY_NAMES = {"دبي": "Dubai", "أبوظبي": "Abu Dhabi", "أبو ظبي": "Abu Dhabi", "الشارقة": "Sharjah", "عجمان": "Ajman",
+              "رأس الخيمة": "Ras Al Khaimah", "الفجيرة": "Fujairah", "العين": "Al Ain", "أم القيوين": "Umm Al Quwain",
+              "القاهرة": "Cairo", "الدوحة": "Doha", "مسقط": "Muscat"}
+
+
+def city_name(city: str | None) -> str | None:
+    return CITY_NAMES.get((city or "").strip(), city)
 
 
 def company_countries(conn: sqlite3.Connection, actor: CurrentUser, market: str | None = None) -> dict[str, str]:

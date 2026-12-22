@@ -117,7 +117,7 @@ def test_owner_written_draft_speaks_in_the_sellers_name(conn, s, team):
     own_cid, own_contact = company(conn, s, owner, "Viaggi Roma", "https://viaggiroma.it", "IT", "it",
                                    email="info@viaggiroma.it")     # Italian belongs to Giulia here
     it = drafting.draft_outreach(conn, s, owner, None, company_id=own_cid, contact_id=own_contact)
-    assert "sono Giulia di OceanAir" in messages.get(conn, it)["body"]
+    assert "Sono Giulia di OceanAir" in messages.get(conn, it)["body"]
 
 
 # ----------------------------------------------------------------- the approval always stands

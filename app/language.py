@@ -48,7 +48,8 @@ GUIDANCE: dict[str, str] = {
            "y el saludo termina en dos puntos ('Estimado equipo de X:'). Adapta el registro: "
            "España usa 'agencia de viajes', 'turoperador'; en Latinoamérica es habitual 'operador "
            "turístico'. Nada de traducciones literales del inglés ni anglicismos innecesarios."),
-    "it": ("Scrivi in italiano nativo e professionale, dando del Lei al lettore. Apertura cortese "
+    "it": ("Scrivi in italiano nativo e professionale. A un'agenzia o a un team dai del voi, dall'inizio alla "
+           "fine ('vi', 'vostro', 'vorreste'); il Lei solo a una persona indicata per nome. Apertura cortese "
            "(es. 'Gentile ...'), tono caldo ma sobrio, frasi naturali, mai traduzioni letterali "
            "dall'inglese."),
     "ar": "اكتب بالعربية الفصحى المهنية بأسلوب مهذب وموجز، دون ترجمة حرفية من الإنجليزية.",
@@ -57,6 +58,57 @@ GUIDANCE: dict[str, str] = {
            "naturais, sem traduções literais do inglês. Não diga que a OceanAir tem equipe que fala "
            "português."),
 }
+
+# How the seller introduces themselves in a first email: who they are, then what they can do for the partner.
+# The wording is the owner's (2026-12-22) and code puts it in, never the AI: it is the only sentence about price
+# an email may carry without a quotation. `without_approved_wording` takes exactly these sentences out before the
+# price and hype checks, so any other wording about prices is still stopped.
+INTRODUCES_AS = {      # a seller whose job title is Operations Director
+    "en": "I am {name}, Operations Director at OceanAir Travels in Dubai.",
+    "es": "Soy {name} y dirijo las operaciones de OceanAir Travels en Dubái.",
+    "it": "Sono {name} e dirigo le operazioni di OceanAir Travels a Dubai.",
+    "ar": "أنا {name}، وأدير العمليات في OceanAir Travels بدبي.",
+    "pt": "Sou {name} e dirijo as operações da OceanAir Travels em Dubai.",
+}
+INTRODUCES_PLAINLY = {     # any other job title
+    "en": "I am {name} from OceanAir Travels in Dubai.",
+    "es": "Soy {name}, de OceanAir Travels en Dubái.",
+    "it": "Sono {name} di OceanAir Travels a Dubai.",
+    "ar": "أنا {name} من OceanAir Travels بدبي.",
+    "pt": "Sou {name}, da OceanAir Travels em Dubai.",
+}
+OFFERS_HELP = {
+    "en": "I can help you get the best service at a reasonable price.",
+    "es": "Puedo ayudarles a conseguir el mejor servicio a un precio razonable.",
+    "it": "Posso aiutarvi a ottenere il miglior servizio a un prezzo ragionevole.",
+    "ar": "يسعدني أن أساعدكم في الحصول على أفضل خدمة بسعر معقول.",
+    "pt": "Posso ajudar vocês a conseguir o melhor serviço por um preço razoável.",
+}
+
+
+def introduction(language: str, name: str, job_title: str | None = "") -> str:
+    """The seller's approved introduction, in the email's language."""
+    who = INTRODUCES_AS if "operations director" in (job_title or "").lower() else INTRODUCES_PLAINLY
+    return f"{(who.get(language) or who['en']).format(name=name)} {OFFERS_HELP.get(language) or OFFERS_HELP['en']}"
+
+
+def without_approved_wording(text: str | None) -> str:
+    """The text without the approved "best service at a reasonable price" sentence."""
+    for sentence in OFFERS_HELP.values():
+        text = re.sub(r"\s+".join(map(re.escape, sentence.split())), "", text or "")
+    return text or ""
+
+
+def _sequences(text: str, n: int = 5) -> set[tuple[str, ...]]:
+    words = re.findall(r"\w+", without_approved_wording(text).lower())
+    return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def shared_wording(text: str, other: str) -> float:
+    """How much of `text` is also in `other`, 0 to 1: the share of its five-word sequences found there."""
+    mine = _sequences(text)
+    return len(mine & _sequences(other)) / len(mine) if mine else 0.0
+
 
 # Always an opt-out, wherever they appear in the reply.
 UNSUBSCRIBE_PHRASES = [
@@ -199,7 +251,7 @@ def split_translation(text: str) -> tuple[str, str | None]:
 
 
 def is_commercial(*texts: str | None) -> bool:
-    return any(t and COMMERCIAL_RE.search(t) for t in texts)
+    return any(COMMERCIAL_RE.search(without_approved_wording(t)) for t in texts)
 
 
 def _strip_quoted(body: str) -> str:

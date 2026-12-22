@@ -76,6 +76,7 @@ app/cli.py ───────┘        │
 | `ui/theme.py`, `.streamlit/config.toml`, `assets/brand/` | Look and feel only (see *Interface conventions* below): theme colours, menu, page header, button roles, logo |
 | `app/mail.py` | Gmail provider, fake provider, HTML email with inline banners |
 | `ui/draft_panel.py` | One draft on screen: recipient, preview, checks, save, submit, approve, approve and send; used by *Outreach* and *Companies* |
+| `ui/company_table.py` | The Companies list: filter and sort in every column header, one box that ticks all companies shown. The browser filters; Python gets company ids and checks them against the companies the person may see. Text from websites goes in as text, never as HTML |
 | `app/inbox.py` | Reply sync (each mailbox reads only the threads it sent), rule-first classification, opt-outs |
 | `app/followups.py` | The one automatic follow-up: background check while the app is open, reads Gmail first, sends what is due |
 | `app/business_days.py` | Monday to Friday without the fixed public holidays |

@@ -124,7 +124,10 @@ def test_ai_draft_gets_its_translation_added_under_the_heading(conn, s, team):
     model = FakeJSON({"subject": "Egito e Marrocos para seus clientes", "body": PT_BODY, "body_en": EN_BODY})
     mid = drafting.draft_outreach(conn, s, owner, model, company_id=cid, contact_id=contact)
     m = messages.get(conn, mid)
-    assert m["body"] == lang.with_translation(PT_BODY, EN_BODY, "pt")
+    original, translation = lang.split_translation(m["body"])      # each with the seller's approved introduction
+    for text, written, code in ((original, PT_BODY, "pt"), (translation, EN_BODY, "en")):
+        hello = lang.introduction(code, "Amira")
+        assert text.count(hello) == 1 and text.replace(f"{hello}\n\n", "") == written
     assert "TRANSLATION: also return body_en" in model.prompts[0][1]
     assert "português do Brasil" in model.prompts[0][1]
     assert "translation" not in codes(conn, mid)

@@ -1,13 +1,11 @@
 """Lead discovery and companies."""
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import tempfile
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
 from app import (discovery, discovery_guard as guard, drafting, leads, matching, messages, overture, research,
@@ -17,7 +15,8 @@ from app.rbac import Perm
 from app.research import latest_research
 from app.web import PoliteFetcher
 from ui import theme
-from ui.common import LANG_NAMES, MARKETS, flash, model, pretty_df, run_action, table, users
+from ui.common import LANG_NAMES, MARKETS, flash, model, run_action, table, users
+from ui.company_table import company_table
 from ui.draft_panel import approval_card, draft_editor, drafts_bar, preview
 
 TYPES = discovery.COMPANY_TYPES
@@ -202,35 +201,17 @@ def companies_page(conn, settings, user) -> None:
     theme.page_header("Companies", "Every prospect and partner. Tick a company to open it, write its first email and "
                       "approve it right here. Tick several to draft to all of them.")
     flash()
-    c1, c7, c2, c3 = st.columns(4)
-    c6, c4, c5 = st.columns([1, 1, 2])
-    market = c1.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "All"))
-    countries = leads.company_countries(conn, user, market)
-    country = c7.selectbox("Country", [None, *countries], format_func=lambda c: countries.get(c, "All"),
-                           key=f"companies_country_{market}")
-    status = c2.selectbox("Status", [None, "new", "researching", "qualified", "contacted", "replied",
-                                     "negotiating", "partner", "not_fit", "do_not_contact"],
-                          format_func=lambda s: s or "All")
-    people = users(conn)
-    assigned = c3.selectbox("Assigned to", [None, *people], format_func=lambda u: people.get(u, "Anyone"))
-    sorts = {"score": "Compatibility score (best first)", "newest": "Newest first", "name": "Name (A to Z)"}
-    sort = c4.selectbox("Sort by", list(sorts), format_func=sorts.get)
-    search = c5.text_input("Search", placeholder="Name or website")
+    c1, c2 = st.columns([1, 2])
     first_emails = {"none": "Not drafted yet", "started": "Drafted, approved or sent", None: "Any"}
-    first_email = c6.selectbox("First email", list(first_emails), format_func=first_emails.get,
+    first_email = c1.selectbox("First email", list(first_emails), format_func=first_emails.get,
                                help="Companies whose first email is already drafted, waiting in Gmail Drafts "
                                     "or sent are hidden by default.")
-    rows = leads.list_companies(conn, user, market=market, country=country, status=status, assigned=assigned,
-                                search=search, sort=sort, first_email=first_email)
-    # The table key changes with the filters and with the companies listed: ticks are row numbers, so in a
-    # table that kept its key they would move to other companies when a drafted one leaves the list.
-    filters = f"{market}_{country}_{status}_{assigned}_{sort}_{search}_{first_email}"
-    listed = hashlib.sha1(",".join(str(r["id"]) for r in rows).encode()).hexdigest()[:12]
-    table_key = f"companies_{filters}_{listed}"
+    search = c2.text_input("Search", placeholder="Name or website")
+    rows = leads.list_companies(conn, user, search=search, first_email=first_email)
+    actions = st.container(horizontal=True)      # its buttons work on the companies the table shows
     can_tick = user.can(Perm.DRAFTS_CREATE)
-    actions = st.container(horizontal=True)
-    if can_tick and rows:
-        _select_all_button(actions, table_key, len(rows))
+    picked, rows, filters = _company_table(rows, can_tick, "companies_table", leads.company_countries(conn, user))
+    filters = f"{search}_{first_email}_{filters}"
     pending = [r["id"] for r in rows if r["status"] in ("new",)]
     if pending and user.can(Perm.LEADS_EDIT) and actions.button(
             f"Research the {min(len(pending), 5)} newest new leads", icon=":material/manage_search:"):
@@ -251,7 +232,6 @@ def companies_page(conn, settings, user) -> None:
         if r is not None:
             st.success(f"Checked: {r['ok']} accept email, {r['no_mail'] + r['no_domain']} do not, "
                        f"{r['unknown']} could not be checked.")
-    picked = _company_table(rows, selectable=can_tick, key=table_key)
     if len(picked) > 1:
         _draft_selected(conn, settings, user, picked)
     _just_drafted(conn, settings, user)
@@ -298,21 +278,6 @@ def _just_drafted(conn, settings, user) -> None:
             preview(conn, m, settings)
 
 
-def _select_all_button(place, table_key: str, count: int) -> None:
-    """Tick every company listed (all the filters let through), or clear the ticks when all are ticked."""
-    ticked = len(((st.session_state.get(table_key) or {}).get("selection") or {}).get("rows") or [])
-
-    def tick(rows: list[int]) -> None:      # a callback: it runs before the table is drawn again
-        st.session_state[table_key] = {"selection": {"rows": rows, "columns": [], "cells": []}}
-
-    if ticked < count:
-        place.button(f"Select all {count}", icon=":material/select_all:", key="select_all",
-                     on_click=tick, args=(list(range(count)),),
-                     help="Ticks every company the filters above let through.")
-    if ticked:
-        place.button("Clear selection", icon=":material/deselect:", key="select_none", on_click=tick, args=([],))
-
-
 def _find_missing_emails(conn, settings, user, ids: list[int]) -> None:
     bar = st.progress(0.0, text="Starting…")
     r = run_action(lambda: drafting.find_missing_emails(
@@ -329,23 +294,19 @@ def _find_missing_emails(conn, settings, user, ids: list[int]) -> None:
     st.rerun()
 
 
-def _company_table(rows, selectable: bool, key: str) -> list[dict]:
-    """The companies list. With drafting rights, rows can be ticked (left edge); returns the ticked rows."""
+def _company_table(rows, selectable: bool, key: str, countries: dict[str, str]) -> tuple[list[dict], list[dict], str]:
+    """The companies list (ui/company_table.py). Returns the rows ticked, the rows its header filters let through,
+    and those filters."""
     if not rows:
         st.info("No companies here. Change the filters above, or find new ones in Lead discovery.",
                 icon=":material/inbox:")
-        return []
-    data = [dict(r) for r in rows]
-    for d in data:
-        d["first_contact"] = d["first_contact"] or "none yet"
-    df = pretty_df(pd.DataFrame(data))
-    if not selectable:
-        st.dataframe(df, hide_index=True)
-        return []
-    event = st.dataframe(df, hide_index=True, on_select="rerun", selection_mode="multi-row", key=key)
-    st.caption("Tick one company on the left edge to open it below and write to it. Tick several to draft a first "
-               "email to each of them.")
-    return [data[i] for i in event.selection.rows if 0 <= i < len(data)]
+        return [], [], "{}"      # as with no filter: the company just drafted stays open
+    data = {r["id"]: {**dict(r), "first_contact": r["first_contact"] or "none yet"} for r in rows}
+    picked, shown, filters = company_table(list(data.values()), countries=countries, selectable=selectable, key=key)
+    st.caption("Filter with the funnel in a column header, sort by clicking its name."
+               + (" The box in the top left corner ticks every company shown. Tick one company to open it below and "
+                  "write to it, several to draft a first email to each of them." if selectable else ""))
+    return [data[i] for i in picked], [data[i] for i in shown], filters
 
 
 def _draft_selected(conn, settings, user, picked: list[dict]) -> None:

@@ -475,22 +475,6 @@ def test_ui_approve_all_drafts_then_check_gmail_and_take_back(app):
     assert status(c, mids[2]) == "draft" and not amira_box.drafts
 
 
-def test_ui_ticks_do_not_move_to_other_companies_when_the_list_changes(app, monkeypatch):
-    s, c, owner, _, _, open_page = app
-    import ui.leads_page as page
-    keys, real = [], page._company_table
-    monkeypatch.setattr(page, "_company_table", lambda rows, selectable, key: keys.append(key) or real(rows, selectable, key))
-    for n in (1, 2):
-        second_company(c, s, owner, n)
-    at = open_page("Companies")
-    first = keys[-1]
-    at.run()
-    assert keys[-1] == first                                       # same list: ticks stay
-    cid = at.selectbox[[x.label for x in at.selectbox].index("Open a company")].value
-    at.button(key=f"draft_first_{cid}").click().run()
-    assert keys[-1] != first                                       # a company left the list: ticks are cleared
-
-
 def test_ui_ticking_several_drafts_all_and_approves_all_in_place(app, monkeypatch):
     s, c, owner, amira_box, _, open_page = app
     import ui.leads_page as page
@@ -498,8 +482,8 @@ def test_ui_ticking_several_drafts_all_and_approves_all_in_place(app, monkeypatc
         second_company(c, s, owner, n)
     ticked = {"on": True}
     monkeypatch.setattr(page, "_company_table",
-                        lambda rows, selectable, key: [{**dict(r), "first_contact": r["first_contact"] or "none yet"}
-                                                       for r in rows] if ticked["on"] else [])
+                        lambda rows, *_: ([{**dict(r), "first_contact": r["first_contact"] or "none yet"}
+                                           for r in rows] if ticked["on"] else [], [dict(r) for r in rows], ""))
     at = open_page("Companies")
     at.button(key="bulk_draft").click().run()
     ticked["on"] = False                                           # the new list starts with nothing ticked

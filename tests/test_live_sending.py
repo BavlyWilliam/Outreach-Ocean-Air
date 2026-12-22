@@ -421,7 +421,7 @@ def test_approve_all_bar_and_companies_selection_render(app_env, monkeypatch, re
     assert not at.button(key="danger_approve_all_send").disabled
     at.sidebar.radio[0].set_value("Companies").run()
     assert not at.exception, at.exception
-    assert any(sb.label == "Sort by" for sb in at.selectbox)
+    assert any(sb.label == "Open a company" for sb in at.selectbox)
 
 
 # ----------------------------------------------------------------- catalogue reading by AI is off
