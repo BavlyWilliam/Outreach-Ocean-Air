@@ -44,7 +44,7 @@ SOCIAL_DOMAINS = {
     "fb.com": "facebook", "tiktok.com": "tiktok", "youtube.com": "youtube", "x.com": "x",
     "twitter.com": "x",
 }
-GENERIC_LOCALPARTS = {"info", "hello", "hola", "ciao", "contact", "contacto", "contatti", "sales",
+GENERIC_LOCALPARTS = {"info", "hello", "hola", "ciao", "contact", "contacto", "contacta", "contatti", "sales",
                       "ventas", "vendite", "booking", "bookings", "reservas", "prenotazioni",
                       "admin", "office", "mail", "enquiries", "inquiries", "groups", "grupos",
                       "gruppi", "mice", "events", "eventos", "eventi", "b2b", "incoming"}
@@ -505,12 +505,13 @@ COMPANY_SORTS = {
 
 
 def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str | None = None,
-                   status: str | None = None, assigned: int | None = None,
+                   status: str | None = None, assigned: int | None = None, country: str | None = None,
                    search: str | None = None, sort: str = "score", limit: int = 500,
                    first_email: str | None = None) -> list[sqlite3.Row]:
     """first_contact: the status of the company's current first-contact message (draft,
     submitted, approved, sent ...), or None when it has none yet. first_email="none" keeps
-    only companies without one (the Companies page default), "started" only those with one."""
+    only companies without one (the Companies page default), "started" only those with one.
+    country: an ISO code, or "?" for the companies whose country is not known."""
     extra, args = visible_companies_sql(actor)
     sql = ("SELECT c.id, c.name, c.domain, c.company_type_code AS type, c.country_iso2 AS country,"
            " c.city, c.market_code AS market, c.preferred_language AS language, c.status, c.score,"
@@ -518,7 +519,8 @@ def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str 
            "  AND m.status NOT IN ('cancelled','rejected') ORDER BY m.id DESC LIMIT 1) AS first_contact,"
            " u.full_name AS assigned_to, c.lead_source, c.updated_at FROM companies c"
            " LEFT JOIN users u ON u.id = c.assigned_user_id WHERE 1=1" + extra)
-    for col, val in (("c.market_code", market), ("c.status", status), ("c.assigned_user_id", assigned)):
+    for col, val in (("c.market_code", market), ("c.status", status), ("c.assigned_user_id", assigned),
+                     ("coalesce(c.country_iso2,'?')", country)):
         if val:
             sql += f" AND {col}=?"
             args.append(val)
@@ -530,6 +532,15 @@ def list_companies(conn: sqlite3.Connection, actor: CurrentUser, *, market: str 
                 " m.company_id=c.id AND m.kind='first_contact' AND m.status NOT IN ('cancelled','rejected'))")
     return conn.execute(sql + f" ORDER BY {COMPANY_SORTS.get(sort, COMPANY_SORTS['score'])} LIMIT ?",
                         (*args, limit)).fetchall()
+
+
+def company_countries(conn: sqlite3.Connection, actor: CurrentUser, market: str | None = None) -> dict[str, str]:
+    """{ISO code: country name} of the companies this person sees (in `market`), A to Z; "?" = not known, last."""
+    extra, args = visible_companies_sql(actor)
+    rows = conn.execute("SELECT DISTINCT coalesce(c.country_iso2,'?') AS code, coalesce(k.name, c.country_iso2) AS name"
+                        " FROM companies c LEFT JOIN countries k ON k.iso2=c.country_iso2 WHERE 1=1" + extra
+                        + (" AND c.market_code=?" if market else ""), (*args, *([market] if market else ())))
+    return dict(sorted(((r["code"], r["name"] or "Not known") for r in rows), key=lambda x: (x[0] == "?", x[1])))
 
 
 def get_company(conn: sqlite3.Connection, actor: CurrentUser, company_id: int) -> dict:

@@ -202,8 +202,12 @@ def companies_page(conn, settings, user) -> None:
     theme.page_header("Companies", "Every prospect and partner. Tick a company to open it, write its first email and "
                       "approve it right here. Tick several to draft to all of them.")
     flash()
-    c1, c2, c3, c6, c4, c5 = st.columns(6)
+    c1, c7, c2, c3 = st.columns(4)
+    c6, c4, c5 = st.columns([1, 1, 2])
     market = c1.selectbox("Market", [None, *MARKETS], format_func=lambda m: MARKETS.get(m, "All"))
+    countries = leads.company_countries(conn, user, market)
+    country = c7.selectbox("Country", [None, *countries], format_func=lambda c: countries.get(c, "All"),
+                           key=f"companies_country_{market}")
     status = c2.selectbox("Status", [None, "new", "researching", "qualified", "contacted", "replied",
                                      "negotiating", "partner", "not_fit", "do_not_contact"],
                           format_func=lambda s: s or "All")
@@ -216,17 +220,26 @@ def companies_page(conn, settings, user) -> None:
     first_email = c6.selectbox("First email", list(first_emails), format_func=first_emails.get,
                                help="Companies whose first email is already drafted, waiting in Gmail Drafts "
                                     "or sent are hidden by default.")
-    rows = leads.list_companies(conn, user, market=market, status=status, assigned=assigned, search=search,
-                                sort=sort, first_email=first_email)
+    rows = leads.list_companies(conn, user, market=market, country=country, status=status, assigned=assigned,
+                                search=search, sort=sort, first_email=first_email)
     # The table key changes with the filters and with the companies listed: ticks are row numbers, so in a
     # table that kept its key they would move to other companies when a drafted one leaves the list.
-    filters = f"{market}_{status}_{assigned}_{sort}_{search}_{first_email}"
+    filters = f"{market}_{country}_{status}_{assigned}_{sort}_{search}_{first_email}"
     listed = hashlib.sha1(",".join(str(r["id"]) for r in rows).encode()).hexdigest()[:12]
+    table_key = f"companies_{filters}_{listed}"
+    can_tick = user.can(Perm.DRAFTS_CREATE)
     actions = st.container(horizontal=True)
+    if can_tick and rows:
+        _select_all_button(actions, table_key, len(rows))
     pending = [r["id"] for r in rows if r["status"] in ("new",)]
     if pending and user.can(Perm.LEADS_EDIT) and actions.button(
             f"Research the {min(len(pending), 5)} newest new leads", icon=":material/manage_search:"):
         _research(conn, settings, user, pending[:5])
+    no_email = drafting.without_email(conn, [r["id"] for r in rows]) if user.can(Perm.LEADS_EDIT) else []
+    if no_email and actions.button(f"Find missing emails ({len(no_email)})", icon=":material/alternate_email:",
+                                   key="find_emails", help="For the companies listed here that have no email address: "
+                                   "reads the contact, legal and about pages of their own website. No AI is used."):
+        _find_missing_emails(conn, settings, user, no_email)
     actions.download_button("Download all companies with the reason each one fits (CSV)",
                        leads.export_csv(leads.export_rows(conn, user)).encode("utf-8-sig"),
                        file_name="ocean_air_companies.csv", mime="text/csv",
@@ -238,7 +251,7 @@ def companies_page(conn, settings, user) -> None:
         if r is not None:
             st.success(f"Checked: {r['ok']} accept email, {r['no_mail'] + r['no_domain']} do not, "
                        f"{r['unknown']} could not be checked.")
-    picked = _company_table(rows, selectable=user.can(Perm.DRAFTS_CREATE), key=f"companies_{filters}_{listed}")
+    picked = _company_table(rows, selectable=can_tick, key=table_key)
     if len(picked) > 1:
         _draft_selected(conn, settings, user, picked)
     _just_drafted(conn, settings, user)
@@ -285,10 +298,42 @@ def _just_drafted(conn, settings, user) -> None:
             preview(conn, m, settings)
 
 
+def _select_all_button(place, table_key: str, count: int) -> None:
+    """Tick every company listed (all the filters let through), or clear the ticks when all are ticked."""
+    ticked = len(((st.session_state.get(table_key) or {}).get("selection") or {}).get("rows") or [])
+
+    def tick(rows: list[int]) -> None:      # a callback: it runs before the table is drawn again
+        st.session_state[table_key] = {"selection": {"rows": rows, "columns": [], "cells": []}}
+
+    if ticked < count:
+        place.button(f"Select all {count}", icon=":material/select_all:", key="select_all",
+                     on_click=tick, args=(list(range(count)),),
+                     help="Ticks every company the filters above let through.")
+    if ticked:
+        place.button("Clear selection", icon=":material/deselect:", key="select_none", on_click=tick, args=([],))
+
+
+def _find_missing_emails(conn, settings, user, ids: list[int]) -> None:
+    bar = st.progress(0.0, text="Starting…")
+    r = run_action(lambda: drafting.find_missing_emails(
+        conn, settings, user, PoliteFetcher(timeout=15), ids,
+        progress=lambda done, total, name: bar.progress(done / max(total, 1), text=f"Reading the website: {name}")),
+        rerun=False)
+    if r is None:
+        return
+    st.session_state["flash"] = f"Email address found for {len(r['found'])} of {len(ids)} companies." + "".join(
+        f"\n- {x['company']}: {', '.join(x['emails'])}" for x in r["found"])
+    if r["missing"]:
+        st.session_state["flash_warning"] = "Still without one:\n\n" + "\n".join(
+            f"- {x['company']}: {x['reason']}" for x in r["missing"])
+    st.rerun()
+
+
 def _company_table(rows, selectable: bool, key: str) -> list[dict]:
     """The companies list. With drafting rights, rows can be ticked (left edge); returns the ticked rows."""
     if not rows:
-        st.info("No companies yet. Use Lead discovery.", icon=":material/inbox:")
+        st.info("No companies here. Change the filters above, or find new ones in Lead discovery.",
+                icon=":material/inbox:")
         return []
     data = [dict(r) for r in rows]
     for d in data:
@@ -304,11 +349,17 @@ def _company_table(rows, selectable: bool, key: str) -> list[dict]:
 
 
 def _draft_selected(conn, settings, user, picked: list[dict]) -> None:
-    ready = [p for p in picked if p["first_contact"] == "none yet"]
-    unresearched = [p for p in ready if drafting.needs_research(conn, p["id"])]
+    ready = [p for p in picked if p["first_contact"] == "none yet" and p["status"] != "do_not_contact"]
+    not_fit = [p for p in ready if p["status"] == "not_fit"]
     with st.container(border=True):
         st.markdown(f"**{len(picked)} ticked** · {len(ready)} without a first email yet"
                     + (" · the others are skipped" if len(ready) < len(picked) else ""))
+        # "Select all" ticks these too, so writing to them is a choice, not the default.
+        if not_fit and not st.checkbox(f"Also write to the {len(not_fit)} marked not fit", key="bulk_not_fit",
+                                       help="Their score is too low, or they are not a travel business or cannot be "
+                                            "reached. Open one to see why."):
+            ready = [p for p in ready if p["status"] != "not_fit"]
+        unresearched = [p for p in ready if drafting.needs_research(conn, p["id"])]
         st.caption(", ".join(p["name"] for p in ready[:30]) + (" …" if len(ready) > 30 else ""))
         c1, c2 = st.columns(2)
         use_ai = c1.checkbox("Write with AI (uses Gemini)", value=bool(settings.gemini_api_key), key="bulk_ai")
@@ -490,6 +541,10 @@ def company_detail(conn, settings, user, cid: int) -> None:
         table(conn.execute("SELECT id, full_name, job_title, email, phone_e164, is_generic_address AS generic,"
                            " whatsapp_opt_in, source_url FROM contacts WHERE company_id=?", (cid,)).fetchall(),
               "No contacts yet.")
+        hidden = None if drafting.best_email_contact(conn, cid) else research.hidden_email_page(conn, cid)
+        if hidden:
+            st.info(f"Their website shows an email address to people but hides it from programs. Open {hidden} in "
+                    "your browser, then add the address here.", icon=":material/alternate_email:")
         with st.form(f"contact{cid}"):
             c1, c2 = st.columns(2)
             name, title = c1.text_input("Name"), c2.text_input("Job title")

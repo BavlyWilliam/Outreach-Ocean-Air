@@ -385,6 +385,49 @@ def research_and_score(conn: sqlite3.Connection, settings: Settings, actor: Curr
     return {"report": report, **score}
 
 
+def without_email(conn: sqlite3.Connection, company_ids: list[int]) -> list[int]:
+    """Those of these companies that were researched, have a website, and still have no email address."""
+    if not company_ids:
+        return []
+    ids = {r["id"] for r in conn.execute(
+        "SELECT c.id FROM companies c WHERE c.website IS NOT NULL AND c.research_status='done'"
+        f" AND c.status != 'do_not_contact' AND c.id IN ({','.join('?' * len(company_ids))}) AND NOT EXISTS"
+        " (SELECT 1 FROM contacts t WHERE t.company_id=c.id AND t.email IS NOT NULL AND t.email != '')",
+        company_ids)}
+    return [i for i in company_ids if i in ids]
+
+
+def find_missing_emails(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser, fetch,
+                        company_ids: list[int], *, progress=None) -> dict:
+    """"Find missing emails" on the Companies list: look for a published address on each company's own website
+    (research.find_emails, no AI) and score again those that now have one: being reachable is part of the score.
+    Returns {"found": [{"company", "emails"}], "missing": [{"company", "reason"}]}."""
+    out: dict = {"found": [], "missing": []}
+    for i, cid in enumerate(company_ids):
+        name = get_company(conn, actor, cid)["name"]
+        if progress:
+            progress(i, len(company_ids), name)
+        try:
+            r = research_mod.find_emails(conn, settings, actor, fetch, cid)
+        except Exception as e:      # an unreadable website: report it and carry on with the others
+            out["missing"].append({"company": name, "reason": f"the website could not be read ({str(e)[:160]})"})
+            continue
+        if r["found"]:
+            scoring.score_company(conn, settings, actor, cid)
+            out["found"].append({"company": name, "emails": r["found"]})
+        else:
+            out["missing"].append({"company": name, "reason": no_email_reason(conn, cid)})
+    return out
+
+
+def no_email_reason(conn: sqlite3.Connection, company_id: int) -> str:
+    page = research_mod.hidden_email_page(conn, company_id)
+    if page:
+        return (f"their website shows an email address to people but hides it from programs: open {page} in your "
+                "browser and add it under Contacts and social")
+    return "no contact with an email address (add one under Contacts and social)"
+
+
 def needs_research(conn: sqlite3.Connection, company_id: int) -> bool:
     """True for a company with a website that has never been researched (research not done or failed)."""
     row = conn.execute("SELECT website, research_status FROM companies WHERE id=?", (company_id,)).fetchone()
@@ -413,6 +456,9 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
         if progress:
             progress(i - 1, len(company_ids), name)
         skip = (lambda reason: out["skipped"].append({"company_id": cid, "company": name, "reason": reason}))
+        if conn.execute("SELECT 1 FROM companies WHERE id=? AND status='do_not_contact'", (cid,)).fetchone():
+            skip("on the do-not-contact list")
+            continue
         existing = conn.execute("SELECT id, status FROM messages WHERE company_id=? AND kind='first_contact'"
                                 " AND status NOT IN ('cancelled','rejected') ORDER BY id DESC LIMIT 1",
                                 (cid,)).fetchone()
@@ -439,7 +485,7 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
                 continue
         contact = best_email_contact(conn, cid)
         if contact is None:
-            skip("no contact with an email address (add one on its Contacts tab)")
+            skip(no_email_reason(conn, cid))
             continue
         try:
             mid = draft_outreach(conn, settings, actor, model, company_id=cid, contact_id=contact,
@@ -453,4 +499,4 @@ def draft_many(conn: sqlite3.Connection, settings: Settings, actor: CurrentUser,
     return out
 
 
-__all__ = ["draft_outreach", "draft_many", "research_and_score", "needs_research", "fallback_text", "best_email_contact", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]
+__all__ = ["draft_outreach", "draft_many", "research_and_score", "needs_research", "without_email", "find_missing_emails", "no_email_reason", "fallback_text", "best_email_contact", "suggest_assets", "is_master_header", "sender_name", "listed_regions", "fit_line", "COUNTRY_REGION"]

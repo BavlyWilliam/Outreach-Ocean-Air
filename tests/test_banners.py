@@ -1,4 +1,5 @@
-"""Banners (2026-12-20): the partner's name on every banner as the email is built, a
+"""Banners (2026-12-20): the partner's name on every banner as the email is built (since
+2026-12-22 beside the logo, in the headline typeface, instead of a pill in the corner), a
 banner that fits the partner after the master header, and the new set (Portuguese,
 English, Doha out of the headers and the grid)."""
 import json
@@ -15,21 +16,22 @@ HEADER = PROJECT_ROOT / "assets" / "email" / "01_es_header_agencias.jpg"
 MANIFEST = json.loads((PROJECT_ROOT / "assets" / "email" / "manifest.json").read_text(encoding="utf-8"))
 
 
-def differs_only_top_right(a, b):
-    """Real changes (not JPEG noise) are all inside the top-right corner."""
+def differs_only_beside_the_logo(a, b):
+    """Real changes (not JPEG noise) are all in the space the manifest keeps for the name."""
     diff = ImageChops.difference(Image.open(a).convert("L"), Image.open(b).convert("L"))
     box = diff.point(lambda v: 255 if v > 48 else 0).getbbox()
-    return box is not None and box[0] > 600 and box[3] < 120
+    left, top, right, bottom = banners.partner_area(a)
+    return box is not None and box[0] > left and box[2] <= right + 2 and box[1] >= top - 12 and box[3] <= bottom + 12
 
 
 # ----------------------------------------------------------------- the name on the banner
 
-def test_label_is_drawn_on_a_copy_in_the_top_right_corner(tmp_path):
+def test_the_name_is_drawn_on_a_copy_beside_the_logo(tmp_path):
     before = HEADER.read_bytes()
     out = banners.labelled(HEADER, "Viajes Sol", "es")
     assert out != HEADER and out.parent == tmp_path / "banners" and HEADER.read_bytes() == before
     assert Image.open(out).size == Image.open(HEADER).size
-    assert differs_only_top_right(HEADER, out)
+    assert differs_only_beside_the_logo(HEADER, out)
     assert banners.labelled(HEADER, "Viajes Sol", "es") == out                       # made once, reused
     assert banners.labelled(HEADER, "Viajes Luna", "es") != out                      # one copy per name
     assert banners.labelled(HEADER, "Viajes Sol", "it") != out                       # "Per", not "Para"
@@ -50,6 +52,22 @@ def test_long_names_are_shortened():
     long = "Jumeirah Beach Hotel Concierge Services and Events Limited"
     assert banners.label_text(long).endswith("…") and len(banners.label_text(long)) == banners.MAX_NAME
     assert banners.label_text("  Viajes   Sol ") == "Viajes Sol"
+
+
+@pytest.mark.parametrize("name", ["Sol", "Viajes Sol", "Agenzia Viaggi Meridiana di Collina Alta",
+                                  "Unnomelunghissimosenzaspazidiagenzia.it"])
+def test_the_name_stays_in_its_place_on_every_banner(name):
+    """Short, long and unbreakable names: never over the logo, the photo's captions or the banner's own title."""
+    for a in MANIFEST["assets"]:
+        f = PROJECT_ROOT / a["file"]
+        out = banners.labelled(f, name, a["language"])
+        assert out != f and differs_only_beside_the_logo(f, out), a["slug"]
+
+
+def test_a_banner_without_a_place_for_the_name_goes_out_plain(tmp_path):
+    new = tmp_path / "99_new_banner.jpg"
+    new.write_bytes(HEADER.read_bytes())
+    assert banners.partner_area(new) is None and banners.labelled(new, "Viajes Sol", "es") == new
 
 
 def test_a_drawing_failure_falls_back_to_the_plain_banner(monkeypatch):
@@ -76,7 +94,7 @@ def test_the_sent_email_carries_the_labelled_banner(conn, s, team):
     assert messages.approve_and_send(conn, s, owner, mid, provider_for=boxes)["status"] == "sent"
     [email] = boxes.boxes[amira.id].sent
     [(cid_, path)] = email.inline_images
-    assert path != HEADER and differs_only_top_right(HEADER, path)
+    assert path != HEADER and differs_only_beside_the_logo(HEADER, path)
 
 
 def test_label_can_be_switched_off(conn, s, team):
@@ -137,7 +155,7 @@ def test_the_banner_set():
                  "18-en-header-partners"):
         assert "Doha" not in assets[slug]["alt"] and "qatar" not in assets[slug]["regions"] or slug == "09-all-destinations"
     assert "desert safari in Qatar" in assets["09-all-destinations"]["alt"]
-    assert (PROJECT_ROOT / "assets" / "fonts" / "Inter-SemiBold.ttf").exists()
+    assert banners.FONT.exists() and all(len(a["partner_area"]) == 4 for a in assets.values())
     assert (PROJECT_ROOT / "assets" / "fonts" / "OFL.txt").exists()
 
 
@@ -180,7 +198,7 @@ def test_replace_swaps_each_draft_for_one_with_todays_banner(conn, live, team):
         ("approved", old["approved_by"], old["body"], old["subject"])          # text and approval unchanged
     draft = box.drafts[new["gmail_draft_id"]]
     assert draft.to == old_draft.to == "info@viajessol0.es"
-    assert differs_only_top_right(HEADER, draft.inline_images[0][1])            # the partner's name is on it
+    assert differs_only_beside_the_logo(HEADER, draft.inline_images[0][1])            # the partner's name is on it
     assert not box.sent                                                         # nothing was sent
 
 

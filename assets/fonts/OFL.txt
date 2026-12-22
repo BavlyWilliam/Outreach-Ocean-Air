@@ -1,4 +1,7 @@
-Inter-SemiBold.ttf (Latin subset, converted from @fontsource/inter 5.3.2 for app/banners.py)
+SourceSerif4-Variable.ttf (unchanged, from Google Fonts; the partner's name on the banners, app/banners.py)
+Copyright 2014 The Source Serif 4 Project Authors (https://github.com/adobe-fonts/source-serif)
+
+Inter-SemiBold.ttf (Latin subset, converted from @fontsource/inter 5.3.2; the small texts of the banner designs)
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

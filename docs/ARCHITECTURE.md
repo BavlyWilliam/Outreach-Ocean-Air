@@ -66,7 +66,7 @@ app/cli.py ───────┘        │
 | `app/overture.py` + `config/cities.tsv` | Overture Maps: finds the city, reads its part of the public files, one company per website, likeliest fits first |
 | `app/discovery.py` | Overture Maps and OpenStreetMap (free), Gemini grounded search, Google Places, CSV import: candidates with evidence; never reads candidate sites or sends |
 | `app/discovery_guard.py` + `config/discovery.yaml` | Quotas and costs: billed sources opt-in, daily/monthly limits, pacing, one search per source, pauses on 429/403, OSM cache, repeat guard; excluded domains |
-| `app/research.py` | Website research with verified evidence |
+| `app/research.py` | Website research with verified evidence; finding the published email address (contact, legal, about and privacy pages; addresses hidden from programs are reported, never decoded) |
 | `app/scoring.py` + `config/scoring.yaml` | Deterministic score and gates |
 | `app/matching.py` | Approved products for this partner, with reasons |
 | `app/drafting.py` | AI or template drafts in the partner's language |
